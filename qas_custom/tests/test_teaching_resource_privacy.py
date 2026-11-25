@@ -27,7 +27,7 @@ class ResourcePrivacyTests(TestCase):
         spec = importlib.util.spec_from_file_location('_resource_privacy_test', path)
         self.service = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.service)
-        self.service.require_user = Mock()
+        self.service.require_user = Mock(return_value=None)
         self.teacher_name_fn = self.service.teacher_name
         self.service.teacher_name = Mock(return_value='TEACHER')
         self.service.teacher_access = Mock(return_value=([{'note': 'Lesson 1'}], 900))
@@ -49,7 +49,7 @@ class ResourcePrivacyTests(TestCase):
         result = self.service.detail('R1', True)
         self.assertEqual(result['admin_note'], 'Internal source')
         self.assertEqual(result['tags'], ['Internal label'])
-        self.service.require_user.assert_called_once_with(True)
+        self.service.require_user.assert_called_once_with(True, allow_support=False)
 
     def test_teacher_tag_filter_cannot_be_used_as_an_oracle(self):
         self.service.resource_access_sql = Mock(return_value="r.status='Published'")
@@ -66,7 +66,7 @@ class ResourcePrivacyTests(TestCase):
         query, params = self.frappe.db.sql.call_args.args
         self.assertIn('Teaching Resource Tag', query)
         self.assertEqual(params['tag'], 'internal label')
-        self.service.require_user.assert_called_once_with(True)
+        self.service.require_user.assert_called_once_with(True, allow_support=False)
 
     def save(self, **extra):
         self.doc = SimpleNamespace(name='R1', status='Draft', admin_note='Existing private note', save=Mock())

@@ -99,3 +99,4 @@ qas_custom.patches.v2026_10_23_teaching_resource_admin_note
 qas_custom.patches.v2026_10_26_teaching_resource_previews
 
 qas_custom.patches.v2026_11_07_teaching_resource_xml_import
+qas_custom.patches.v2026_11_25_teacher_resource_submissions

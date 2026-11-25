@@ -59,22 +59,22 @@ def admin_file(file):
     return service.file_link(file, True)
 
 
-@frappe.whitelist()
+@frappe.whitelist(allow_guest=True)
 def teacher_list(filters=None, offset=0):
     return service.catalog(filters, offset)
 
 
-@frappe.whitelist()
+@frappe.whitelist(allow_guest=True)
 def teacher_detail(resource):
     return service.detail(resource)
 
 
-@frappe.whitelist()
+@frappe.whitelist(allow_guest=True)
 def teacher_file(file):
     return service.file_link(file)
 
 
-@frappe.whitelist()
+@frappe.whitelist(allow_guest=True)
 def teacher_options():
     return service.teacher_options()
 
@@ -83,3 +83,16 @@ def teacher_options():
 def admin_preview(file):
     from qas_custom.services.teaching_resource_previews import status
     return status(file)
+
+
+@frappe.whitelist()
+def teacher_submission_bootstrap():
+    teacher = service.teacher_name()
+    from frappe.sessions import get_csrf_token
+    return {'teacher': teacher, 'csrf_token': get_csrf_token()}
+
+
+@frappe.whitelist(methods=['POST'])
+def teacher_submission_manage(action, data=None):
+    from qas_custom.services.teacher_resource_submissions import manage
+    return manage(action, data)

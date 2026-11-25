@@ -149,7 +149,7 @@ class ImportService(TestCase):
         self.assertNotIn('import_id', detail)
 
     def test_another_browser_resumes_source_file_instead_of_duplicating(self):
-        self.db.get_value.side_effect = lambda table, filters, field: 'EXISTING' if 'filename' in filters else None
+        self.db.get_value.side_effect = lambda table, filters, field, **kwargs: 'EXISTING' if 'filename' in filters else None
         self.db.count.return_value = 100
         existing = SimpleNamespace(name='EXISTING', status='Uploading')
         self.fake.get_doc = Mock(return_value=existing)

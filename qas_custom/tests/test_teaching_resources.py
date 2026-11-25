@@ -20,6 +20,7 @@ class Database:
         for table, columns in {
             'Teaching Resource': 'name TEXT,title TEXT,summary TEXT,status TEXT,modified TEXT,admin_note TEXT',
             'Teaching Resource Tag': 'name TEXT,tag TEXT',
+            'Teacher': 'name TEXT,status TEXT',
             'Teaching Resource Tag Link': 'name TEXT,resource TEXT,tag TEXT',
             'Teaching Resource Teacher Grant': 'name TEXT,resource TEXT,teacher TEXT',
             'Teaching Resource Assignment': 'name TEXT,resource TEXT,term TEXT,campus TEXT,course TEXT,note TEXT',
@@ -30,6 +31,7 @@ class Database:
             self.db.execute(f'CREATE TABLE `tab{table}` ({columns})')
         for table, rows in {
             'Teaching Resource': [('R1','Apple','Lesson','Published','2026','内部备课苹果'), ('R2','Other campus','','Published','2026','其他校区备注'), ('DRAFT','Hidden','','Draft','2026','草稿备注')],
+            'Teacher': [('MAIN','Active'),('OTHER','Active'),('SUB','Active')],
             'Term': [('T1','Active','2099-01-01','Term 1')], 'Campus': [('A','Active','Campus A'),('B','Active','Campus B')], 'Course': [('C','Active','Sketching')],
             'Teaching Resource Assignment': [('A1','R1','T1','A','C','Lesson 1'),('A2','R2','T1','B','C','Private note')],
             'Weekly Timeslot': [('W1','T1','A','C','MAIN'),('W2','T1','B','C','OTHER')],
@@ -37,6 +39,9 @@ class Database:
         }.items():
             for row in rows:
                 self.db.execute(f'INSERT INTO `tab{table}` VALUES ({",".join("?" for _ in row)})', row)
+
+        for column in ('uploaded_by_teacher', 'submitted_at'):
+            self.db.execute(f'ALTER TABLE `tabTeaching Resource` ADD COLUMN {column} TEXT')
 
     def sql(self, sql, values=None, as_dict=False):
         sql = re.sub(r'%\((\w+)\)s', r':\1', sql).replace('%s', '?')
@@ -183,7 +188,7 @@ class ResourceAuthorization(TestCase):
 
     def test_catalog_batches_assignment_context_after_pagination(self):
         for i in range(35):
-            self.db.db.execute("INSERT INTO `tabTeaching Resource` VALUES (?,?,'','Published','2027','')", ('P'+str(i), 'Page '+str(i)))
+            self.db.db.execute("INSERT INTO `tabTeaching Resource` (name,title,summary,status,modified,admin_note) VALUES (?,?,'','Published','2027','')", ('P'+str(i), 'Page '+str(i)))
             self.db.db.execute("INSERT INTO `tabTeaching Resource Teacher Grant` VALUES (?,?,'MAIN')", ('G'+str(i), 'P'+str(i)))
         with patch.object(service, 'require_user'), patch.object(service, 'teacher_name', return_value='MAIN'):
             self.db.sql = Mock(wraps=self.db.sql)
@@ -206,7 +211,7 @@ class ResourceSearchPriority(TestCase):
     setUp = ResourceAuthorization.setUp
 
     def add_resource(self, name, title='', summary='', note='', modified='2090'):
-        self.db.db.execute('INSERT INTO `tabTeaching Resource` VALUES (?,?,?,?,?,?)', (name, title, summary, 'Published', modified, note))
+        self.db.db.execute('INSERT INTO `tabTeaching Resource` (name,title,summary,status,modified,admin_note) VALUES (?,?,?,?,?,?)', (name, title, summary, 'Published', modified, note))
 
     def add_tag(self, resource, name, tag):
         self.db.db.execute('INSERT INTO `tabTeaching Resource Tag` VALUES (?,?)', (name, tag))
@@ -449,3 +454,100 @@ class UploadCapacity(TestCase):
 
 if __name__ == '__main__':
     main()
+
+
+class TeacherSourceCatalog(TestCase):
+    setUp = ResourceAuthorization.setUp
+
+    def test_review_queue_includes_unassigned_and_hides_incomplete(self):
+        self.db.db.execute("UPDATE `tabTeaching Resource` SET uploaded_by_teacher='MAIN',submitted_at='2026-11-25' WHERE name='DRAFT'")
+        self.db.db.execute("INSERT INTO `tabTeaching Resource` (name,title,status,uploaded_by_teacher) VALUES ('INCOMPLETE','Not submitted','Draft','MAIN')")
+        with patch.object(service, 'require_user'):
+            items = service.catalog({'review_queue': 1, 'assignment_term': 'OLD', 'assignment_status': 'assigned', 'campus': 'B'}, admin=True)['items']
+            self.assertEqual([r.name for r in items], ['DRAFT'])
+            self.assertEqual(items[0].uploaded_by_teacher, 'MAIN')
+            self.assertNotIn('INCOMPLETE', [r.name for r in service.catalog(admin=True)['items']])
+            self.assertEqual(service.catalog({'uploaded_by_teacher': 'OTHER'}, admin=True)['items'], [])
+            self.assertEqual(service.catalog({'uploaded_by_teacher': "' OR 1=1 --"}, admin=True)['items'], [])
+
+    def test_source_filter_applies_before_pagination(self):
+        for index in range(35):
+            self.db.db.execute("INSERT INTO `tabTeaching Resource` (name,title,status,modified,uploaded_by_teacher,submitted_at) VALUES (?,?,'Draft','2027','MAIN','2026-11-25')", (f'S{index:02}', 'Lesson'))
+        with patch.object(service, 'require_user'):
+            first = service.catalog({'uploaded_by_teacher': 'MAIN'}, admin=True)
+            second = service.catalog({'uploaded_by_teacher': 'MAIN'}, offset=30, admin=True)
+        self.assertEqual(len(first['items']), 30)
+        self.assertTrue(first['has_more'])
+        self.assertEqual(len(second['items']), 5)
+        self.assertFalse(second['has_more'])
+
+    def test_teacher_catalog_never_exposes_source_or_admin_notes(self):
+        self.db.db.execute("UPDATE `tabTeaching Resource` SET uploaded_by_teacher='OTHER',admin_note='Private' WHERE name='R1'")
+        with patch.object(service, 'require_user'), patch.object(service, 'teacher_name', return_value='MAIN'):
+            row = service.catalog({'uploaded_by_teacher': 'OTHER', 'review_queue': 1})['items'][0]
+        self.assertNotIn('admin_note', row)
+        self.assertNotIn('uploaded_by_teacher', row)
+
+
+class TeacherResourceSupportView(TestCase):
+    def setUp(self):
+        ResourceAuthorization.setUp(self)
+        from qas_custom.services import support_view
+        self.support = support_view
+        service.frappe.conf = {'teaching_resources_enabled': 1}
+        service.frappe.request = SimpleNamespace(headers={'X-QAS-Support-View-Token': 'valid-support-token'})
+        service.frappe.session = SimpleNamespace(user='Guest')
+        self.context = dict(target='MAIN', target_type='Teacher', expires_at=datetime(2099, 1, 1))
+        self.resolve = Mock(side_effect=lambda **kw:self.context)
+        patcher = patch.object(support_view, 'resolve_support_view_token', self.resolve)
+        patcher.start(); self.addCleanup(patcher.stop)
+
+    def test_guest_with_valid_support_token_reads_only_target_teachers_catalog(self):
+        items = service.catalog()['items']
+        self.assertEqual([r.name for r in items], ['R1'])
+        self.assertNotIn('admin_note', items[0])
+        self.assertEqual(service.teacher_name(allow_support=True), 'MAIN')
+        self.resolve.assert_called_with(target_type='Teacher',token='valid-support-token',require_token=True)
+        self.assertEqual(service.catalog({'campus':'B'})['items'], [])
+
+    def test_support_reads_accept_form_token_as_well_as_header(self):
+        service.frappe.request.headers = {}
+        service.frappe.form_dict = {'support_token': 'valid-support-token'}
+        self.assertEqual(service.teacher_name(allow_support=True),'MAIN')
+
+    def test_expired_revoked_or_wrong_portal_token_never_returns_resources(self):
+        self.resolve.side_effect = Denied('Invalid support token')
+        with self.assertRaises(Denied): service.catalog()
+
+    def test_support_cannot_get_admin_data_or_submit_uploads(self):
+        from qas_custom.services import teacher_resource_submissions
+        for action in [lambda: service.require_user(True),lambda: service.teacher_name(),
+            lambda: service.save({'title':'bad'}),lambda: service.init_upload({}),
+            lambda: service.upload_state('F1'),lambda: service.complete_upload('F1'),
+            lambda: service.cancel_upload('F1'),lambda: teacher_resource_submissions.manage('start', {})]:
+            with self.subTest(action=action),self.assertRaises(Denied): action()
+        self.resolve.assert_not_called()
+
+    def test_support_file_signing_uses_target_permissions_and_token_deadline(self):
+        file = SimpleNamespace(status='Ready',is_visible=1,resource='R1',object_key='private',filename='lesson.mp4',kind='video')
+        service.frappe.get_doc = lambda *a: file
+        self.context['expires_at'] = datetime(2026,11,25,12,1,0)
+        with patch.object(service,'now_datetime',return_value=datetime(2026,11,25,12,0,0)),patch.object(service.storage,'get_url',return_value='signed-url') as sign:
+            result = service.file_link('F1')
+        self.assertEqual(result['expires_in'],60)
+        self.assertEqual(sign.call_args.args[-1],60)
+        self.context['target'] = 'OTHER'
+        with patch.object(service.storage,'get_url') as sign,self.assertRaises(Denied): service.file_link('F1')
+        sign.assert_not_called()
+
+    def test_guest_without_token_or_disabled_feature_cannot_read(self):
+        service.frappe.request.headers = {}
+        with self.assertRaises(Denied): service.catalog()
+        service.frappe.request.headers = {'X-QAS-Support-View-Token':'valid-support-token'}
+        service.frappe.conf['teaching_resources_enabled'] = 0
+        with self.assertRaises(Denied): service.catalog()
+
+
+    def test_support_target_must_still_be_an_active_teacher(self):
+        self.db.db.execute("UPDATE `tabTeacher` SET status='Inactive' WHERE name='MAIN'")
+        with self.assertRaises(Denied): service.catalog()

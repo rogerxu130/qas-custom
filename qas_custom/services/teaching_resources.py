@@ -21,11 +21,16 @@ def enabled():
     return bool(cint(frappe.conf.get('teaching_resources_enabled')))
 
 
-def require_user(admin=False):
+def require_user(admin=False, allow_support=False):
     if not enabled():
         frappe.throw('Teaching resources are not enabled on this site.')
-    if frappe.request and frappe.request.headers.get('X-QAS-Support-View-Token'):
-        frappe.throw('Teaching resources are unavailable in support view.', frappe.PermissionError)
+    request = frappe.request
+    token = (request.headers.get('X-QAS-Support-View-Token') or getattr(frappe, 'form_dict', {}).get('support_token')) if request else None
+    if token:
+        if admin or not allow_support:
+            frappe.throw('This is a read-only support view. Changes are not allowed.', frappe.PermissionError)
+        from qas_custom.services.support_view import resolve_support_view_token
+        return resolve_support_view_token(target_type='Teacher', token=token, require_token=True)
     user = frappe.session.user
     if user == 'Guest' or not frappe.db.get_value('User', user, 'enabled'):
         frappe.throw('An active login is required.', frappe.PermissionError)
@@ -33,13 +38,13 @@ def require_user(admin=False):
         frappe.throw('School Admin access is required.', frappe.PermissionError)
 
 
-def teacher_name():
+def teacher_name(allow_support=False):
     from qas_custom.services.teacher_portal import _require_teacher
-    require_user()
-    teacher = _require_teacher()
-    if frappe.db.get_value('Teacher', teacher.name, 'status') != 'Active':
+    context = require_user(allow_support=allow_support)
+    teacher = context['target'] if context else _require_teacher().name
+    if frappe.db.get_value('Teacher', teacher, 'status') != 'Active':
         frappe.throw('An active teacher record is required.', frappe.PermissionError)
-    return teacher.name
+    return teacher
 
 
 def payload(value):
@@ -64,7 +69,7 @@ def lock_resource(name, modified=None):
     rows = frappe.db.sql('SELECT name FROM `tabTeaching Resource` WHERE name=%s FOR UPDATE', (name,))
     if not rows:
         frappe.throw('Teaching resource not found.', frappe.DoesNotExistError)
-    doc = frappe.get_doc(RESOURCE, name)
+    doc = frappe.get_doc(RESOURCE, name, for_update=True)
     if modified is not None and str(doc.modified) != str(modified):
         frappe.throw('This resource changed. Reload before editing.', frappe.TimestampMismatchError)
     return doc
@@ -122,16 +127,26 @@ def teacher_access(name, teacher):
 
 
 def catalog(filters=None, offset=0, admin=False):
-    require_user(admin)
+    require_user(admin, allow_support=not admin)
     filters = payload(filters or {})
+    if admin and cint(filters.get('review_queue')):
+        filters = {key: value for key, value in filters.items() if key not in ('assignment_status', 'assignment_term', 'term', 'campus', 'course')}
+        filters['status'] = 'Draft'
     params = {'offset': max(0, cint(offset))}
     conditions = ["r.status <> 'Deleted'"]
     if not admin:
-        teacher = teacher_name()
+        teacher = teacher_name(allow_support=True)
         conditions.append(resource_access_sql(teacher, params))
     elif filters.get('status'):
         conditions.append('r.status=%(status)s')
         params['status'] = filters['status']
+    if admin:
+        conditions.append("(COALESCE(r.uploaded_by_teacher,'')='' OR r.submitted_at IS NOT NULL)")
+        if cint(filters.get('review_queue')):
+            conditions.append("COALESCE(r.uploaded_by_teacher,'')<>''")
+        if filters.get('uploaded_by_teacher'):
+            conditions.append('r.uploaded_by_teacher=%(uploaded_by_teacher)s')
+            params['uploaded_by_teacher'] = text(filters['uploaded_by_teacher'], 140, True)
     order_by = 'r.modified DESC,r.name'
     query = text(filters.get('query'), 200)
     if query:
@@ -163,7 +178,7 @@ def catalog(filters=None, offset=0, admin=False):
     if selected:
         scope = '' if admin else ' AND ' + scope_sql(teacher, params)
         conditions.append('EXISTS (SELECT 1 FROM `tabTeaching Resource Assignment` a WHERE a.resource=r.name AND ' + ' AND '.join(selected) + scope + ')')
-    fields = 'r.name,r.title,r.summary,r.status,r.modified' + (',r.admin_note' if admin else '')
+    fields = 'r.name,r.title,r.summary,r.status,r.modified' + (',r.admin_note,r.uploaded_by_teacher,r.submitted_at' if admin else '')
     rows = frappe.db.sql('SELECT ' + fields + ' FROM `tabTeaching Resource` r WHERE ' + ' AND '.join(conditions) + ' ORDER BY ' + order_by + ' LIMIT 31 OFFSET %(offset)s', params, as_dict=True)
     items = rows[:30]
     if admin:
@@ -234,8 +249,8 @@ def require_assignment_term(term):
 
 
 def detail(name, admin=False):
-    require_user(admin)
-    allowed, _ = ([], 0) if admin else teacher_access(name, teacher_name())
+    require_user(admin, allow_support=not admin)
+    allowed, _ = ([], 0) if admin else teacher_access(name, teacher_name(allow_support=True))
     doc = frappe.get_doc(RESOURCE, name)
     result = {key: doc.get(key) for key in ('name', 'title', 'summary', 'status', 'modified')}
     file_filters = {'resource': name, 'status': ['in', ['Uploading', 'Ready']] if admin else 'Ready'}
@@ -251,6 +266,7 @@ def detail(name, admin=False):
         imported = import_data(doc)
         result['import_source'] = ({**imported['course'], 'complete': imported.get('complete', False)} if imported else None)
         result['tags'] = [r.tag for r in frappe.db.sql('SELECT t.tag FROM `tabTeaching Resource Tag Link` l JOIN `tabTeaching Resource Tag` t ON t.name=l.tag WHERE l.resource=%s ORDER BY t.tag', (name,), as_dict=True)]
+        result.update({key: doc.get(key) for key in ('uploaded_by_teacher', 'submitted_at')})
         result['teachers'] = frappe.get_all(GRANT, filters={'resource': name}, pluck='teacher', limit_page_length=0)
     return result
 
@@ -346,6 +362,8 @@ def lifecycle(action, name, modified, confirmation=''):
         imported = import_data(doc)
         if imported and not imported.get('complete'):
             frappe.throw('Finish every XML attachment before publishing. / 请先完成 XML 中全部附件的上传。')
+        if getattr(doc, 'uploaded_by_teacher', None) and not getattr(doc, 'submitted_at', None):
+            frappe.throw('This teacher has not finished submitting the resource.')
         if not frappe.db.exists(FILE, {'resource': name, 'status': 'Ready'}) or frappe.db.exists(FILE, {'resource': name, 'status': 'Uploading'}):
             frappe.throw('Finish or cancel uploads, and keep at least one ready file before publishing.')
         doc.status = 'Published'
@@ -385,27 +403,48 @@ def options():
     return result
 
 
-def file_lock(name):
+def require_upload_resource(doc, teacher=None):
+    require_editable(doc)
+    if teacher and (doc.uploaded_by_teacher != teacher or doc.status != 'Draft' or doc.submitted_at):
+        frappe.throw('This submission cannot be changed.', frappe.PermissionError)
+
+
+def require_uploader(teacher=None):
+    if teacher is None:
+        require_user(True)
+    elif teacher_name() != teacher:
+        frappe.throw('This submission is unavailable.', frappe.PermissionError)
+
+
+def upload_result(doc, teacher=None):
+    if teacher:
+        return {'name': doc.name, 'status': doc.status}
+    return detail(doc.name, True)
+
+
+def file_lock(name, teacher=None):
     resource = frappe.db.get_value(FILE, name, 'resource')
     if not resource:
         frappe.throw('File not found.')
     doc = lock_resource(resource)
-    require_editable(doc)
+    require_upload_resource(doc, teacher)
     frappe.db.sql('SELECT name FROM `tabTeaching Resource File` WHERE name=%s FOR UPDATE', (name,))
-    return doc, frappe.get_doc(FILE, name)
+    return doc, frappe.get_doc(FILE, name, for_update=True)
 
 
-def init_upload(data):
-    require_user(True)
+def init_upload(data, teacher=None):
+    require_uploader(teacher)
     data = payload(data)
     doc = lock_resource(data.get('resource'))
-    require_editable(doc)
+    require_upload_resource(doc, teacher)
     try:
         size, kind, mime = validate_file(data.get('filename'), data.get('size'))
         uuid.UUID(str(data.get('request_id')))
     except ValueError as exc:
         frappe.throw(str(exc))
-    existing = frappe.db.get_value(FILE, {'request_id': data['request_id']}, 'name')
+    if teacher and data.get('replaces'):
+        frappe.throw('Teachers cannot replace resource files.', frappe.PermissionError)
+    existing = frappe.db.get_value(FILE, {'request_id': data['request_id']}, 'name', for_update=True)
     if existing:
         file = frappe.get_doc(FILE, existing)
         if file.resource != doc.name or file.filename != data['filename'] or int(file.size_bytes) != size:
@@ -437,7 +476,7 @@ def init_upload(data):
     file.insert(ignore_permissions=True)
     # Persist identity before contacting storage, so failed transactions never lose object ownership.
     frappe.db.commit()
-    _, file = file_lock(file.name)
+    _, file = file_lock(file.name, teacher)
     try:
         file.upload_id = storage.start(file.object_key, mime, file.name)
         file.save(ignore_permissions=True)
@@ -449,9 +488,9 @@ def init_upload(data):
     return {'file': file.name, 'status': file.status, 'part_size': PART_SIZE}
 
 
-def upload_state(name, number=None):
-    require_user(True)
-    _, file = file_lock(name)
+def upload_state(name, number=None, teacher=None):
+    require_uploader(teacher)
+    _, file = file_lock(name, teacher)
     if file.status == 'Ready':
         return {'status': 'Ready', 'parts': [], 'part_size': PART_SIZE}
     if file.status != 'Uploading':
@@ -479,11 +518,11 @@ def upload_state(name, number=None):
     return {'status': file.status, 'parts': [{'number': r['PartNumber'], 'size': r['Size']} for r in rows], 'part_size': PART_SIZE}
 
 
-def complete_upload(name):
-    require_user(True)
-    doc, file = file_lock(name)
+def complete_upload(name, teacher=None):
+    require_uploader(teacher)
+    doc, file = file_lock(name, teacher)
     if file.status == 'Ready':
-        return detail(doc.name, True)
+        return upload_result(doc, teacher)
     if file.status != 'Uploading' or not file.upload_id:
         frappe.throw('Upload is not ready to complete.')
     try:
@@ -514,12 +553,12 @@ def complete_upload(name):
     if getattr(file, 'kind', None) == 'ppt':
         from qas_custom.services.teaching_resource_previews import queue
         queue(file)
-    return detail(doc.name, True)
+    return upload_result(doc, teacher)
 
 
-def cancel_upload(name):
-    require_user(True)
-    doc, file = file_lock(name)
+def cancel_upload(name, teacher=None):
+    require_uploader(teacher)
+    doc, file = file_lock(name, teacher)
     if file.status != 'Uploading':
         frappe.throw('Only incomplete uploads can be cancelled.')
     if file.upload_id:
@@ -530,7 +569,7 @@ def cancel_upload(name):
     file.save(ignore_permissions=True)
     doc.save(ignore_permissions=True)
     audit(doc, 'Upload cancelled: ' + file.filename)
-    return detail(doc.name, True)
+    return upload_result(doc, teacher)
 
 
 def cleanup_metadata(data):
@@ -606,11 +645,16 @@ def edit_files(data):
 
 
 def file_link(name, admin=False):
-    require_user(admin)
+    context = require_user(admin, allow_support=not admin)
     file = frappe.get_doc(FILE, name)
     if file.status != 'Ready' or (not admin and not file.is_visible):
         frappe.throw('This file is unavailable.', frappe.PermissionError)
-    lifetime = 900 if admin else teacher_access(file.resource, teacher_name())[1]
+    lifetime = 900 if admin else teacher_access(file.resource, teacher_name(allow_support=True))[1]
+    if context:
+        remaining = int((get_datetime(context['expires_at']) - now_datetime()).total_seconds()) if context.get('expires_at') else 0
+        lifetime = min(lifetime, remaining)
+        if lifetime <= 0:
+            frappe.throw('This support view link has expired.', frappe.PermissionError)
     if admin and frappe.db.get_value(RESOURCE, file.resource, 'status') == 'Deleting':
         frappe.throw('Deletion is in progress.')
     return {'url': storage.get_url(file.object_key, file.filename, file.kind == 'video', lifetime), 'expires_in': lifetime, 'kind': file.kind}
@@ -673,7 +717,7 @@ def cleanup():
 
 
 def teacher_options():
-    teacher = teacher_name()
+    teacher = teacher_name(allow_support=True)
     params = {}
     scope = scope_sql(teacher, params)
     rows = frappe.db.sql(f"""SELECT DISTINCT a.term,a.campus,a.course FROM `tabTeaching Resource Assignment` a
