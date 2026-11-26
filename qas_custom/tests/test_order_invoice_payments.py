@@ -52,7 +52,7 @@ class OrderPayments(unittest.TestCase):
         self.invoice.add_comment = Mock()
         self.config = Doc(company='QAS', mode='Live')
         self.state = dict(invoice_status='Issued', remaining_amount=129, invoices=[Doc(name='OI-1', docstatus=1, outstanding_amount=129)])
-        self.frappe.get_doc = Mock(side_effect=lambda kind, name: {'Store Order': self.order, 'Parent': self.parent, 'Sales Invoice': self.invoice, 'QAS Stripe Payment': self.attempt}[kind])
+        self.frappe.get_doc = Mock(side_effect=lambda kind, name, **kwargs: {'Store Order': self.order, 'Parent': self.parent, 'Sales Invoice': self.invoice, 'QAS Stripe Payment': self.attempt}[kind])
         self.orders = ModuleType('qas_custom.services.order_invoices')
         self.orders.financials = Mock(side_effect=lambda doc: self.state)
         order_ns = dict(frappe=self.frappe, ORDER_TYPE='Store Order', Decimal=Decimal, ROUND_HALF_UP=ROUND_HALF_UP, cint=lambda v: int(v or 0), flt=lambda v: float(v or 0), _=lambda x: x)
@@ -62,7 +62,7 @@ class OrderPayments(unittest.TestCase):
                        hashlib=hashlib, hmac=hmac, json=json, urlencode=urlencode, urlparse=urlparse,
                        cint=lambda v: int(v or 0), SETTINGS='QAS Stripe Settings', PAYMENT='QAS Stripe Payment',
                        TEST_USER='rogerxu130@gmail.com', TRIAL_SOURCES={'Trial Inquiry', 'Replacement Trial Inquiry'},
-                       get_invoice_payable_amount=lambda doc: doc.outstanding_amount)
+                       get_invoice_payable_amount=lambda doc, **kwargs: doc.outstanding_amount)
         exec(functions(base / 'services/stripe_trial_payments.py'), self.ns)
         self.ns['configured'] = lambda config: True
         self.ns['settings'] = lambda: self.config
@@ -239,12 +239,12 @@ class OrderPayments(unittest.TestCase):
         self.ns['validate_accounts'] = Mock()
         original_get_doc = self.frappe.get_doc
 
-        def get_doc(kind, name=None):
+        def get_doc(kind, name=None, **kwargs):
             if isinstance(kind, dict):
                 self.attempt.update(kind)
                 self.attempt.insert = lambda **kwargs: self.attempt
                 return self.attempt
-            return original_get_doc(kind, name)
+            return original_get_doc(kind, name, **kwargs)
 
         self.frappe.get_doc = get_doc
         self.attempt.reload = Mock()

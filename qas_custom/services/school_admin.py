@@ -36,6 +36,7 @@ from qas_custom.services.billing_enrollment import (
 	preview_school_visit_enrollment_core,
 )
 from qas_custom.modules.attendance.commands import create_full_term_attendance_entries, update_attendance_status
+from qas_custom.modules.billing.payment_vouchers import has_live_voucher, invoice_fields, reverse_invoice_vouchers
 from qas_custom.modules.billing.store_credit import (
 	adjust_store_credit,
 	apply_store_credit_to_invoice,
@@ -2188,16 +2189,22 @@ def mark_school_admin_invoice_paid_data(invoice=None, payload=None):
 	if not invoice:
 		frappe.throw(_("Invoice is required."))
 	payload = _get_payload(payload)
-	doc = frappe.get_doc("Sales Invoice", invoice)
+	doc = frappe.get_doc("Sales Invoice", invoice, for_update=True)
 	from qas_custom.services.order_invoices import is_order_invoice
 	if is_order_invoice(doc):
 		frappe.throw(_("Open this Order Invoice in Shop to edit, approve or record payment."))
 	if cint(doc.docstatus) != 1:
 		frappe.throw(_("Only submitted invoices can be paid."))
 
-	amount = flt(payload.get("amount") or payload.get("paid_amount") or get_invoice_payable_amount(doc) or doc.outstanding_amount)
+	live_payable = get_invoice_payable_amount(doc, locked=True)
+	if live_payable <= 0:
+		frappe.throw(_("This invoice has no outstanding amount."))
+	amount = flt(payload.get("amount") or payload.get("paid_amount") or live_payable)
 	if amount <= 0:
 		frappe.throw(_("Payment amount is required."))
+
+	if amount > live_payable and has_live_voucher(doc.name):
+		frappe.throw(_("The voucher changed this invoice balance. Refresh before recording payment."))
 
 	payment_entry = _create_payment_entry_for_invoice(
 		doc,
@@ -2246,7 +2253,7 @@ def cancel_school_admin_invoice_data(
 	if not reason and not allow_empty_reason:
 		frappe.throw(_("Cancellation reason is required."))
 
-	doc = frappe.get_doc("Sales Invoice", invoice)
+	doc = frappe.get_doc("Sales Invoice", invoice, for_update=True)
 	from qas_custom.services.order_invoices import is_order_invoice
 	if is_order_invoice(doc):
 		frappe.throw(_("Open this Order Invoice in Shop to edit, approve or record payment."))
@@ -2270,10 +2277,12 @@ def cancel_school_admin_invoice_data(
 			if not reason:
 				frappe.throw(_("A reason is required when paid plan funds are retained for attended classes or a cancellation charge."))
 		paid_credit_amount = _invoice_payment_amount(doc.name)
-		applied_store_credit_amount = get_invoice_store_credit_applied(doc.name)
+		applied_store_credit_amount = round(
+			get_invoice_store_credit_applied(doc.name, locked=True) - reverse_invoice_vouchers(doc), 2,
+		)
 		_cancel_invoice_payment_entries(doc.name)
 		cancel_store_credit_journal_entries(doc.name)
-		returned_store_credit = _reverse_invoice_store_credit_application(doc, reason)
+		returned_store_credit = _reverse_invoice_store_credit_application(doc, reason, applied_store_credit_amount)
 		paid_credit = _create_invoice_cancellation_store_credit(doc, paid_credit_amount, reason)
 		consumed_store_credit = None
 		if payment_plan_store_credit_disposition == "consume":
@@ -7204,6 +7213,7 @@ def _build_invoice_payload(doc):
 	payload.update(_invoice_edit_totals(doc))
 	payload["comments"] = _get_comments("Sales Invoice", doc.name)
 	payload.update(_invoice_credit_payload(doc))
+	payload.update(invoice_fields(doc))
 	payload["payment_plan"] = payment_plan_payload(doc)
 	payload["notifications"] = get_invoice_notification_summary(doc.name)
 	payload.update(get_invoice_payment_request_summary(doc.name))
@@ -7714,8 +7724,7 @@ def _move_enrollment_invoice_snapshots_to_amendment(original, amendment, reason)
 				_("Invoice {0} replaced with draft {1}. Reason: {2}").format(original.name, amendment.name, reason))
 
 
-def _reverse_invoice_store_credit_application(doc, reason):
-	applied = get_invoice_store_credit_applied(doc.name)
+def _reverse_invoice_store_credit_application(doc, reason, applied):
 	if applied <= 0:
 		return None
 	parent = doc.get("parent")
@@ -7811,7 +7820,7 @@ def _create_payment_entry_for_invoice(doc, amount, mode_of_payment=None, referen
 		for reference in payment_entry.get("references", []):
 			if reference.reference_doctype != "Sales Invoice" or reference.reference_name != doc.name:
 				continue
-			allocatable = flt(reference.outstanding_amount) or remaining
+			allocatable = max(0, min(flt(reference.outstanding_amount), flt(doc.outstanding_amount)))
 			reference.allocated_amount = min(remaining, allocatable)
 			remaining -= flt(reference.allocated_amount)
 			if remaining <= 0:

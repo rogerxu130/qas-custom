@@ -28,6 +28,7 @@
   "bank_reference_note",
   "store_credit_section",
   "store_credit_liability_account",
+  "payment_voucher_funding_account",
   "store_credit_bonus_enabled",
   "store_credit_bonus_rules",
   "referral_section",
@@ -159,6 +160,13 @@
    "fieldname": "store_credit_section",
    "fieldtype": "Section Break",
    "label": "Store Credit Accounting"
+  },
+  {
+   "fieldname": "payment_voucher_funding_account",
+   "fieldtype": "Link",
+   "label": "Payment Voucher Funding Account",
+   "options": "Account",
+   "description": "Finance-approved AUD funding account for non-cash Payment Voucher redemptions."
   },
   {
    "description": "Liability account debited when QAS store credit is applied to a submitted invoice.",

@@ -81,9 +81,9 @@ def linked_order(doc):
 		return None
 	return order
 
-def payable_amount(doc):
+def payable_amount(doc, *, locked=False):
 	from qas_custom.services.order_invoices import is_order_invoice, financials
-	amount = get_invoice_payable_amount(doc)
+	amount = get_invoice_payable_amount(doc, locked=True) if locked else get_invoice_payable_amount(doc)
 	if not is_order_invoice(doc):
 		return amount
 	order = linked_order(doc)
@@ -360,12 +360,12 @@ def settle(session, config, event_id):
 	doc = frappe.get_doc('Sales Invoice', attempt.invoice)
 	lock_order(doc)
 	frappe.db.sql('select name from `tabSales Invoice` where name=%s for update', attempt.invoice)
-	doc = frappe.get_doc('Sales Invoice', attempt.invoice)
+	doc = frappe.get_doc('Sales Invoice', attempt.invoice, for_update=True)
 	# Rollout gating remains enforced, but disabling checkout must not discard money already received.
 	if (not payment_parent(doc, config) or not supported_invoice(doc) or cint(doc.docstatus) != 1 or cint(doc.get('is_return'))
 		or doc.company != config.company or doc.currency != 'AUD'
 		or (config.mode == 'Live' and cint(doc.get('qas_stripe_test')))
-		or cents(payable_amount(doc)) != attempt.amount_cents):
+		or cents(payable_amount(doc, locked=True)) != attempt.amount_cents):
 		attempt.status = 'Needs Review'
 		attempt.last_error = 'Invoice owner, eligibility or balance changed after Checkout. Reconcile the Stripe payment manually.'
 	elif config.mode == 'Test' and not cint(attempt.get('full_test_flow')):

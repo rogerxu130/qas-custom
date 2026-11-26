@@ -1,0 +1,173 @@
+{
+ "doctype": "DocType",
+ "name": "QAS Payment Voucher",
+ "module": "QAS Custom",
+ "autoname": "field:code",
+ "engine": "InnoDB",
+ "field_order": [
+  "code",
+  "face_cents",
+  "status",
+  "issued_by",
+  "voided_by",
+  "voided_at",
+  "invoice",
+  "customer",
+  "campuses",
+  "redeemed_by",
+  "redeemed_at",
+  "outstanding_cents",
+  "applied_cents",
+  "forfeited_cents",
+  "request_key",
+  "grant_ledger",
+  "application_ledger",
+  "funding_journal",
+  "application_journal",
+  "reversed_by",
+  "reversed_at",
+  "grant_reversal",
+  "application_reversal"
+ ],
+ "fields": [
+  {
+   "fieldname": "code",
+   "fieldtype": "Data",
+   "label": "Code",
+   "unique": 1,
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "face_cents",
+   "fieldtype": "Int",
+   "label": "Face Cents",
+   "reqd": 1
+  },
+  {
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "label": "Status",
+   "options": "Available\nUsed\nVoided",
+   "default": "Available",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "issued_by",
+   "fieldtype": "Link",
+   "label": "Issued By",
+   "options": "User",
+   "reqd": 1
+  },
+  {
+   "fieldname": "voided_by",
+   "fieldtype": "Link",
+   "label": "Voided By",
+   "options": "User"
+  },
+  {
+   "fieldname": "voided_at",
+   "fieldtype": "Datetime",
+   "label": "Voided At"
+  },
+  {
+   "fieldname": "invoice",
+   "fieldtype": "Link",
+   "label": "Invoice",
+   "options": "Sales Invoice",
+   "search_index": 1
+  },
+  {
+   "fieldname": "customer",
+   "fieldtype": "Link",
+   "label": "Customer",
+   "options": "Customer"
+  },
+  {
+   "fieldname": "campuses",
+   "fieldtype": "Small Text",
+   "label": "Campuses"
+  },
+  {
+   "fieldname": "redeemed_by",
+   "fieldtype": "Link",
+   "label": "Redeemed By",
+   "options": "User"
+  },
+  {
+   "fieldname": "redeemed_at",
+   "fieldtype": "Datetime",
+   "label": "Redeemed At"
+  },
+  {
+   "fieldname": "outstanding_cents",
+   "fieldtype": "Int",
+   "label": "Outstanding Cents"
+  },
+  {
+   "fieldname": "applied_cents",
+   "fieldtype": "Int",
+   "label": "Applied Cents"
+  },
+  {
+   "fieldname": "forfeited_cents",
+   "fieldtype": "Int",
+   "label": "Forfeited Cents"
+  },
+  {
+   "fieldname": "request_key",
+   "fieldtype": "Data",
+   "label": "Request Key",
+   "unique": 1
+  },
+  {
+   "fieldname": "grant_ledger",
+   "fieldtype": "Data",
+   "label": "Grant Ledger"
+  },
+  {
+   "fieldname": "application_ledger",
+   "fieldtype": "Data",
+   "label": "Application Ledger"
+  },
+  {
+   "fieldname": "funding_journal",
+   "fieldtype": "Data",
+   "label": "Funding Journal"
+  },
+  {
+   "fieldname": "application_journal",
+   "fieldtype": "Data",
+   "label": "Application Journal"
+  },
+  {
+   "fieldname": "reversed_by",
+   "fieldtype": "Link",
+   "label": "Reversed By",
+   "options": "User"
+  },
+  {
+   "fieldname": "reversed_at",
+   "fieldtype": "Datetime",
+   "label": "Reversed At"
+  },
+  {
+   "fieldname": "grant_reversal",
+   "fieldtype": "Data",
+   "label": "Grant Reversal"
+  },
+  {
+   "fieldname": "application_reversal",
+   "fieldtype": "Data",
+   "label": "Application Reversal"
+  }
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1
+  }
+ ],
+ "sort_field": "creation",
+ "sort_order": "DESC"
+}

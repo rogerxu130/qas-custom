@@ -235,6 +235,7 @@ class TestReferralRebillingDeferredCommit(TestCase):
 			stack.enter_context(patch.object(admin, "get_invoice_store_credit_applied", return_value=0))
 			stack.enter_context(patch.object(admin, "_cancel_invoice_payment_entries"))
 			stack.enter_context(patch.object(admin, "cancel_store_credit_journal_entries"))
+			stack.enter_context(patch.object(admin, "reverse_invoice_vouchers", return_value=0))
 			stack.enter_context(patch.object(admin, "_reverse_invoice_store_credit_application", return_value=None))
 			stack.enter_context(patch.object(admin, "_create_invoice_cancellation_store_credit", return_value=None))
 			cancel = stack.enter_context(patch.object(admin, "_cancel_submitted_invoice_as_admin"))

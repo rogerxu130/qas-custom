@@ -45,7 +45,7 @@ def paid_invoice_payment_breakdown(invoices):
         ['name', 'invoice', 'journal_entry', 'transaction_type', 'debit_amount', 'credit_amount'])
     credit_links = defaultdict(set)
     for row in credit_rows:
-        if row.get('transaction_type') == 'Invoice Application' and row.get('journal_entry'):
+        if row.get('transaction_type') in ('Invoice Application', 'Voucher Application') and row.get('journal_entry'):
             credit_links[row['journal_entry']].add(row['invoice'])
     for name, journal in journals.items():
         if journal.get('qas_store_credit_invoice') and amount(journal.get('qas_store_credit_amount')) > 0:
@@ -88,7 +88,7 @@ def paid_invoice_payment_breakdown(invoices):
 
     for row in credit_rows:
         invoice = row['invoice']
-        if row.get('transaction_type') == 'Invoice Application' and amount(row.get('debit_amount')):
+        if row.get('transaction_type') in ('Invoice Application', 'Voucher Application') and amount(row.get('debit_amount')):
             # A consumed-credit snapshot alone is not evidence of a submitted settlement.
             linked = row.get('journal_entry')
             matching = any(j.get('docstatus') == 1 and credit_links.get(name) == {invoice}

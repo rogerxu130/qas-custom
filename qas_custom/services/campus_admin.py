@@ -118,10 +118,10 @@ def mark_campus_admin_trial_invoice_paid_data(invoice=None, payload=None):
 	if len(inquiry_rows) != 1:
 		frappe.throw(_("This Trial Invoice is not available for your assigned campus."), frappe.PermissionError)
 
-	doc = frappe.get_doc("Sales Invoice", invoice)
+	doc = frappe.get_doc("Sales Invoice", invoice, for_update=True)
 	if cint(doc.docstatus) != 1 or str(doc.get("status") or "").lower() == "cancelled":
 		frappe.throw(_("Only submitted, active Trial Invoices can be paid."))
-	amount = max(flt(get_invoice_payable_amount(doc)), 0)
+	amount = max(flt(get_invoice_payable_amount(doc, locked=True)), 0)
 	if amount <= 0.005:
 		frappe.throw(_("This Trial Invoice has already been paid."))
 

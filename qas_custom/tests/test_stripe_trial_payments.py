@@ -84,7 +84,7 @@ class StripeTrialPaymentTests(TestCase):
 		return session,attempt
 
 	def settle_context(self, attempt):
-		def get_doc(doctype,name): return attempt if doctype == p.PAYMENT else self.invoice
+		def get_doc(doctype, name, **kwargs): return attempt if doctype == p.PAYMENT else self.invoice
 		return patch.object(p.frappe, 'get_doc', side_effect=get_doc)
 
 	def test_test_payment_and_duplicate_do_not_touch_accounting(self):
@@ -286,7 +286,7 @@ class LiveTrialRolloutTests(TestCase):
 		self.db = stack.enter_context(patch.object(p.frappe, 'db', MagicMock()))
 		self.db.get_value.return_value = 1
 		self.db.exists.return_value = False
-		def get_doc(doctype, name):
+		def get_doc(doctype, name, **kwargs):
 			if doctype == 'Parent': return self.parent
 			if doctype == 'Sales Invoice': return self.invoice
 			if doctype == p.PAYMENT: return self.attempt

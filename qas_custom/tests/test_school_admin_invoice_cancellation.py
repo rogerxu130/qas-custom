@@ -18,7 +18,7 @@ def _raise_value_error(message):
 
 class TestSchoolAdminInvoiceCancellation(TestCase):
 	def test_draft_invoice_cannot_be_cancelled(self):
-		doc = SimpleNamespace(name="ACC-SINV-2026-00402", docstatus=0)
+		doc = frappe._dict(name="ACC-SINV-2026-00402", docstatus=0)
 		fake_frappe = SimpleNamespace(
 			get_doc=Mock(return_value=doc),
 			throw=Mock(side_effect=_raise_value_error),
@@ -145,7 +145,8 @@ class TestInvoiceCancellationTransactionOwnership(TestCase):
             "_require_invoice_cancellation_actor": None,
             "payment_mutations_enabled": True,
             "_invoice_payment_amount": 120,
-            "get_invoice_store_credit_applied": 0,
+            "get_invoice_store_credit_applied": 35,
+            "reverse_invoice_vouchers": 15,
             "_cancel_invoice_payment_entries": None,
             "cancel_store_credit_journal_entries": None,
             "_reverse_invoice_store_credit_application": None,
@@ -162,5 +163,6 @@ class TestInvoiceCancellationTransactionOwnership(TestCase):
             for name, value in helpers.items():
                 stack.enter_context(patch.object(school_admin, name, return_value=value))
             result = cancel_school_admin_invoice_data(invoice="INV", reason="Purchase cancelled", commit=False)
-        self.assertEqual(result["cancellation_store_credit_amount"], 120)
+            school_admin._reverse_invoice_store_credit_application.assert_called_once_with(doc, "Purchase cancelled", 20)
+        self.assertEqual(result["cancellation_store_credit_amount"], 140)
         fake.db.commit.assert_not_called()

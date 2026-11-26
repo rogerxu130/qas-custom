@@ -156,11 +156,25 @@ doc_events = {
 		],
 		"before_submit": "qas_custom.modules.notifications.guard.disable_sales_invoice_auto_notifications",
 		"on_submit": "qas_custom.modules.billing.store_credit.apply_store_credit_on_sales_invoice_submit",
+		"before_cancel": "qas_custom.modules.billing.payment_vouchers.on_invoice_cancel",
 		"on_update": "qas_custom.modules.notifications.guard.purge_legacy_invoice_email_queue",
 		"on_change": "qas_custom.modules.notifications.guard.purge_legacy_invoice_email_queue",
 	},
+	"Journal Entry": {
+		"before_submit": "qas_custom.modules.billing.payment_vouchers.lock_journal_invoice_references",
+		"before_cancel": [
+			"qas_custom.modules.billing.payment_vouchers.guard_voucher_journal_cancel",
+			"qas_custom.modules.billing.payment_vouchers.lock_journal_invoice_references",
+		],
+		"on_submit": "qas_custom.modules.billing.payment_vouchers.verify_invoice_allocations",
+		"on_cancel": "qas_custom.modules.billing.payment_vouchers.verify_invoice_allocations",
+	},
 	"Payment Entry": {
+		"before_submit": "qas_custom.modules.billing.payment_vouchers.lock_payment_invoice_references",
+		"before_cancel": "qas_custom.modules.billing.payment_vouchers.lock_payment_invoice_references",
+		"on_cancel": "qas_custom.modules.billing.payment_vouchers.verify_invoice_allocations",
 		"on_submit": [
+			"qas_custom.modules.billing.payment_vouchers.verify_invoice_allocations",
 			"qas_custom.modules.billing.store_credit.grant_store_credit_bonus_on_payment_entry_submit",
 			"qas_custom.services.google_conversion_sync.capture_payment_entry_submit",
 		],

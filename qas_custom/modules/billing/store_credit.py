@@ -13,6 +13,7 @@ STORE_CREDIT_LIABILITY_ACCOUNT_NAME = "Store Credit Liability"
 COURSE_INVOICE_TYPES = {"Course", "Store Credit Top-up", "Holiday Program", "Workshop"}
 COURSE_LINE_TYPES = {"Course Fee", "Trial Fee", "Makeup", "Pay-as-you-go", "Holiday Program", "Workshop"}
 BALANCE_FIELDS = ("store_credit", "credit_balance", "available_credit", "balance")
+VOUCHER_LEDGER_TYPES = ("Voucher Grant", "Voucher Application", "Voucher Reversal")
 STORE_CREDIT_BONUS_TYPE = "Promotion Bonus"
 STORE_CREDIT_BONUS_SCOPES = {"Both", "Top-up", "Invoice Payment"}
 
@@ -29,6 +30,7 @@ def get_store_credit_balance(parent: str | None = None, customer: str | None = N
 	else:
 		return 0
 
+	filters["transaction_type"] = ["not in", VOUCHER_LEDGER_TYPES]
 	credit = frappe.db.get_value(LEDGER_DOCTYPE, filters, "sum(credit_amount)") or 0
 	debit = frappe.db.get_value(LEDGER_DOCTYPE, filters, "sum(debit_amount)") or 0
 	return flt(credit) - flt(debit)
@@ -100,8 +102,9 @@ def create_store_credit_entry(
 
 	parent, customer = resolve_parent_customer(parent=parent, customer=customer)
 	current_balance = get_store_credit_balance(parent=parent, customer=customer)
-	next_balance = current_balance + credit_amount - debit_amount
-	if next_balance < -0.0001:
+	voucher_entry = transaction_type in VOUCHER_LEDGER_TYPES
+	next_balance = current_balance if voucher_entry else current_balance + credit_amount - debit_amount
+	if not voucher_entry and next_balance < -0.0001:
 		frappe.throw(_("Insufficient store credit balance."))
 
 	doc = frappe.new_doc(LEDGER_DOCTYPE)
@@ -127,7 +130,8 @@ def create_store_credit_entry(
 	doc.notes = notes
 	doc.insert(ignore_permissions=True)
 
-	sync_cached_balance(parent=parent, customer=customer, balance=next_balance)
+	if not voucher_entry:
+		sync_cached_balance(parent=parent, customer=customer, balance=next_balance)
 	return doc
 
 
@@ -419,13 +423,18 @@ def apply_store_credit_to_unpaid_invoices(parent: str | None = None, customer: s
 
 
 def apply_store_credit_to_invoice(invoice_doc, *, reason: str | None = None, notes: str | None = None):
+	# Existing invoices can also be settled by a voucher, Stripe, or a Payment Entry.
+	if cint(invoice_doc.docstatus) == 1:
+		invoice_doc = frappe.get_doc("Sales Invoice", invoice_doc.name, for_update=True)
+		if cint(invoice_doc.docstatus) != 1:
+			return {"applied": 0, "skipped": True, "reason": "Invoice is no longer submitted."}
 	eligible, ineligible_reason = _store_credit_application_eligibility(invoice_doc)
 	if not eligible:
 		return {"applied": 0, "balance": 0, "skipped": True, "reason": ineligible_reason}
 
 	parent, customer = resolve_parent_customer(parent=invoice_doc.get("parent"), customer=invoice_doc.customer)
 	available = get_store_credit_balance(parent=parent, customer=customer)
-	already_applied = _invoice_store_credit_applied(invoice_doc.name)
+	already_applied = _invoice_store_credit_applied(invoice_doc.name, locked=cint(invoice_doc.docstatus) == 1)
 	remaining = _store_credit_remaining_amount(invoice_doc, already_applied=already_applied)
 	if remaining <= 0:
 		sync_invoice_store_credit_snapshot(invoice_doc.name)
@@ -484,8 +493,8 @@ def apply_store_credit_on_sales_invoice_submit(doc, method=None):
 		doc.add_comment("Comment", _("Store credit applied: {0}.").format(flt(application.get("applied"))))
 
 
-def get_invoice_store_credit_applied(invoice: str) -> float:
-	return _invoice_store_credit_applied(invoice)
+def get_invoice_store_credit_applied(invoice: str, *, locked=False) -> float:
+	return _invoice_store_credit_applied(invoice, locked=locked)
 
 
 def get_invoice_total_amount(invoice_doc) -> float:
@@ -510,41 +519,41 @@ def _store_credit_remaining_amount(invoice_doc, *, already_applied: float = 0) -
 	total_remaining = max(0, total - flt(already_applied))
 	docstatus = cint(_doc_field(invoice_doc, "docstatus") or 0)
 	if docstatus == 1:
-		outstanding = max(0, _invoice_outstanding_amount(invoice_doc))
+		outstanding = max(0, flt(_doc_field(invoice_doc, "outstanding_amount")))
 		return min(outstanding, total_remaining) if flt(already_applied) > 0 else outstanding
 	return total_remaining
 
 
-def get_invoice_payable_amount(invoice_doc) -> float:
+def get_invoice_payable_amount(invoice_doc, *, locked=False) -> float:
 	invoice_name = _doc_field(invoice_doc, "name")
 	total = get_invoice_total_amount(invoice_doc)
-	outstanding = _invoice_outstanding_amount(invoice_doc)
+	outstanding = flt(_doc_field(invoice_doc, "outstanding_amount")) if locked else _invoice_outstanding_amount(invoice_doc)
 	docstatus = cint(_doc_field(invoice_doc, "docstatus") or 0)
-	applied = get_invoice_store_credit_applied(invoice_name)
+	applied = get_invoice_store_credit_applied(invoice_name, locked=locked)
 	if docstatus == 2:
 		return 0
 	if docstatus == 1:
-		if has_invoice_store_credit_journal_entry(invoice_name) or outstanding <= 0:
+		if outstanding <= 0 or has_invoice_store_credit_journal_entry(invoice_name, locked=locked):
 			return max(0, outstanding)
 		return max(0, outstanding - applied)
 	return max(0, total - applied)
 
 
-def sync_invoice_store_credit_snapshot(invoice_doc):
+def sync_invoice_store_credit_snapshot(invoice_doc, *, locked=False):
 	if not invoice_doc:
 		return None
-	doc = frappe.get_doc("Sales Invoice", invoice_doc) if isinstance(invoice_doc, str) else invoice_doc
+	doc = frappe.get_doc("Sales Invoice", invoice_doc, for_update=locked) if isinstance(invoice_doc, str) else invoice_doc
 	updates = {}
 	if frappe.db.has_column("Sales Invoice", "qas_store_credit_applied"):
-		updates["qas_store_credit_applied"] = get_invoice_store_credit_applied(doc.name)
+		updates["qas_store_credit_applied"] = get_invoice_store_credit_applied(doc.name, locked=locked)
 	if frappe.db.has_column("Sales Invoice", "qas_amount_payable"):
-		updates["qas_amount_payable"] = get_invoice_payable_amount(doc)
+		updates["qas_amount_payable"] = get_invoice_payable_amount(doc, locked=locked)
 	if updates:
 		frappe.db.set_value("Sales Invoice", doc.name, updates, update_modified=False)
 	return updates
 
 
-def ensure_store_credit_journal_entry(invoice_doc, amount: float | None = None, ledger: str | None = None):
+def ensure_store_credit_journal_entry(invoice_doc, amount: float | None = None, ledger: str | None = None, *, posting_date=None):
 	if not _doctype_available("Journal Entry"):
 		frappe.throw(_("Journal Entry is required to apply store credit to an invoice."))
 	if not payment_mutations_enabled():
@@ -574,7 +583,7 @@ def ensure_store_credit_journal_entry(invoice_doc, amount: float | None = None, 
 		journal = frappe.new_doc("Journal Entry")
 		journal.voucher_type = "Journal Entry"
 		journal.company = company
-		journal.posting_date = doc.get("posting_date") or nowdate()
+		journal.posting_date = posting_date or doc.get("posting_date") or nowdate()
 		journal.user_remark = _("Store credit applied to Sales Invoice {0}.").format(doc.name)
 		_set_if_has_field(journal, "qas_store_credit_invoice", doc.name)
 		_set_if_has_field(journal, "qas_store_credit_ledger", ledger)
@@ -627,7 +636,11 @@ def cancel_store_credit_journal_entries(invoice: str):
 	return cancelled
 
 
-def has_invoice_store_credit_journal_entry(invoice: str) -> bool:
+def has_invoice_store_credit_journal_entry(invoice: str, *, locked=False) -> bool:
+	if locked and invoice and frappe.db.has_column("Journal Entry", "qas_store_credit_invoice"):
+		return bool(frappe.db.get_value(
+			"Journal Entry", {"qas_store_credit_invoice": invoice, "docstatus": 1}, "name", for_update=True,
+		))
 	return bool(_store_credit_journal_entries(invoice=invoice, docstatus=1))
 
 
@@ -686,17 +699,15 @@ def sync_cached_balance(parent: str | None, customer: str | None, balance: float
 	return balance
 
 
-def _invoice_store_credit_applied(invoice: str) -> float:
+def _invoice_store_credit_applied(invoice: str, *, locked=False) -> float:
 	if not _ledger_available() or not invoice:
 		return _invoice_store_credit_journal_amount(invoice)
-	ledger_amount = flt(
-		frappe.db.get_value(
-			LEDGER_DOCTYPE,
-			{"invoice": invoice, "transaction_type": "Invoice Application"},
-			"sum(debit_amount)",
-		)
-		or 0
-	)
+	filters = {"invoice": invoice, "transaction_type": ["in", ["Invoice Application", "Voucher Application"]]}
+	if locked:
+		rows = frappe.db.get_values(LEDGER_DOCTYPE, filters, "debit_amount", pluck=True, for_update=True)
+		ledger_amount = sum(map(flt, rows))
+	else:
+		ledger_amount = flt(frappe.db.get_value(LEDGER_DOCTYPE, filters, "sum(debit_amount)") or 0)
 	return ledger_amount or _invoice_store_credit_journal_amount(invoice)
 
 
