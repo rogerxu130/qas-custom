@@ -1,6 +1,8 @@
+from datetime import date, datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
-from secrets import token_hex
+from secrets import choice
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 import frappe
 from frappe import _
@@ -14,8 +16,15 @@ from qas_custom.utils.environment import payment_block_reason, payment_mutations
 
 VOUCHER = "QAS Payment Voucher"
 ADMIN_ROLES = {"School Admin", "System Manager"}
+BRISBANE = ZoneInfo("Australia/Brisbane")
+CODE_DIGITS = "23456789"
+CODE_LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ"
+CODE_ALPHABET = CODE_DIGITS + CODE_LETTERS
+CODE_LENGTH = 8
+LEGACY_HEX = "0123456789ABCDEF"
 STATUSES = {"Available", "Used", "Voided"}
-SUMMARY_FIELDS = ["code", "applied_cents", "redeemed_at", "reversed_at"]
+QUERY_STATUSES = STATUSES | {"Expired"}
+SUMMARY_FIELDS = ["code", "applied_cents", "redeemed_at", "reversed_at", "expiry_date", "note"]
 HISTORY_FIELDS = SUMMARY_FIELDS + [
 	"face_cents", "status", "creation", "issued_by", "voided_by", "voided_at",
 	"invoice", "customer", "campuses", "redeemed_by", "outstanding_cents", "forfeited_cents",
@@ -32,6 +41,10 @@ def _roles():
 def _require_school_admin():
 	if not ADMIN_ROLES.intersection(_roles()):
 		frappe.throw(_("School Admin access is required."), frappe.PermissionError)
+
+
+def _brisbane_today():
+	return datetime.now(BRISBANE).date()
 
 
 def _face_cents(value):
@@ -54,39 +67,126 @@ def _code(value):
 	return str(value or "").strip().upper()
 
 
-def issue(face_amount):
-	_require_school_admin()
-	voucher = frappe.get_doc({
-		"doctype": VOUCHER,
-		"code": token_hex(10).upper(),
-		"face_cents": _face_cents(face_amount),
-		"status": "Available",
-		"issued_by": frappe.session.user,
-	})
-	voucher.request_key = "issued-" + voucher.code
-	voucher.insert(ignore_permissions=True)
-	return voucher.as_dict()
+def _generate_code():
+	while True:
+		candidate = "".join(choice(CODE_ALPHABET) for _ in range(CODE_LENGTH))
+		if any(char in CODE_DIGITS for char in candidate) and any(char in CODE_LETTERS for char in candidate):
+			return candidate
 
 
-def history(code=None, status=None, start=0):
+def _valid_code(code):
+	if len(code) == CODE_LENGTH:
+		return all(char in CODE_ALPHABET for char in code)
+	if len(code) == 20:
+		return all(char in LEGACY_HEX for char in code)
+	return False
+
+
+def _expiry_date(value):
+	text = str(value or "").strip()
+	if not text:
+		frappe.throw(_("Select an expiry date."))
+	try:
+		parsed = date.fromisoformat(text)
+	except ValueError:
+		frappe.throw(_("Enter a valid expiry date (YYYY-MM-DD)."))
+	if parsed < _brisbane_today():
+		frappe.throw(_("Expiry date must be today or later."))
+	return parsed.isoformat()
+
+
+def _note(value):
+	text = " ".join(str(value or "").split())
+	if len(text) > 200:
+		frappe.throw(_("Activity note must be 200 characters or fewer."))
+	return text
+
+
+def _is_expired(voucher, today=None):
+	raw = voucher.get("expiry_date") if hasattr(voucher, "get") else getattr(voucher, "expiry_date", None)
+	if not raw:
+		return False
+	if isinstance(raw, datetime):
+		exp = raw.date()
+	elif isinstance(raw, date):
+		exp = raw
+	else:
+		exp = date.fromisoformat(str(raw)[:10])
+	return exp < (today or _brisbane_today())
+
+
+def issue(face_amount, expiry_date=None, note=None):
 	_require_school_admin()
-	filters = {}
-	if code:
-		filters["code"] = _code(code)
+	face_cents = _face_cents(face_amount)
+	valid_until = _expiry_date(expiry_date)
+	activity_note = _note(note)
+	duplicate_error = getattr(frappe, "DuplicateEntryError", ())
+	for _attempt in range(20):
+		code = _generate_code()
+		if frappe.db.exists(VOUCHER, code):
+			continue
+		voucher = frappe.get_doc({
+			"doctype": VOUCHER,
+			"code": code,
+			"face_cents": face_cents,
+			"status": "Available",
+			"expiry_date": valid_until,
+			"note": activity_note,
+			"issued_by": frappe.session.user,
+		})
+		voucher.request_key = "issued-" + voucher.code
+		try:
+			voucher.insert(ignore_permissions=True)
+		except duplicate_error:
+			continue
+		return voucher.as_dict()
+	frappe.throw(_("Could not generate a unique voucher code. Please try again."))
+
+
+def history(code=None, status=None, start=0, query=None):
+	_require_school_admin()
+	today = _brisbane_today()
+	conditions = []
+	params = {"today": today.isoformat(), "start": max(0, cint(start))}
 	if status:
-		if status not in STATUSES:
+		if status not in QUERY_STATUSES:
 			frappe.throw(_("Unknown voucher status."))
-		filters["status"] = status
-	rows = frappe.get_all(
-		VOUCHER, filters=filters, fields=HISTORY_FIELDS,
-		order_by="creation desc, name desc", start=max(0, cint(start)), limit=51,
+		if status == "Available":
+			conditions.append("`status` = 'Available' AND (`expiry_date` IS NULL OR `expiry_date` >= %(today)s)")
+		elif status == "Expired":
+			conditions.append("`status` = 'Available' AND `expiry_date` IS NOT NULL AND `expiry_date` < %(today)s")
+		else:
+			conditions.append("`status` = %(status)s")
+			params["status"] = status
+	search = str(query if query is not None else (code or "")).strip()
+	if search:
+		escaped = search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+		params["like"] = f"%{escaped}%"
+		params["like_upper"] = f"%{escaped.upper()}%"
+		conditions.append(
+			"(`code` LIKE %(like_upper)s OR COALESCE(`note`, '') LIKE %(like)s OR COALESCE(`invoice`, '') LIKE %(like_upper)s)"
+		)
+	where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+	fields_sql = ", ".join(f"`{field}`" for field in HISTORY_FIELDS)
+	rows = frappe.db.sql(
+		f"SELECT {fields_sql} FROM `tab{VOUCHER}` {where_clause} ORDER BY `creation` DESC, `name` DESC LIMIT %(start)s, 51",
+		params,
+		as_dict=True,
 	)
-	return {"items": rows[:50], "has_more": len(rows) > 50}
+	items = []
+	for row in rows[:50]:
+		entry = dict(row)
+		if entry.get("expiry_date") is not None:
+			entry["expiry_date"] = str(entry["expiry_date"])[:10]
+		if entry.get("status") == "Available" and _is_expired(entry, today):
+			entry["status"] = "Expired"
+		items.append(entry)
+	return {"items": items, "has_more": len(rows) > 50}
 
 
 def _get_voucher(code, lock=False):
 	code = _code(code)
-	if len(code) != 20 or any(char not in "0123456789ABCDEF" for char in code):
+	if not _valid_code(code):
 		frappe.throw(_("Voucher code is invalid."))
 	try:
 		return frappe.get_doc(VOUCHER, code, for_update=lock)
@@ -171,13 +271,18 @@ def invoice_fields(invoice, allowed_campuses=None):
 		return {"can_apply_voucher": False, "payment_vouchers": []}
 	eligible, campuses = voucher_scope(invoice)
 	campus_access = allowed_campuses is None or bool(campuses and campuses <= set(allowed_campuses))
+	vouchers = (
+		frappe.get_all(VOUCHER, filters={"invoice": invoice.name, "status": "Used"}, fields=SUMMARY_FIELDS)
+		if campus_access else []
+	)
+	active_voucher = any(not row.get("reversed_at") for row in vouchers)
 	return {
-		"can_apply_voucher": campus_access and eligible and cint(invoice.docstatus) == 1
-		and _cents(invoice.get("outstanding_amount")) > 0,
-		"payment_vouchers": (
-			frappe.get_all(VOUCHER, filters={"invoice": invoice.name, "status": "Used"}, fields=SUMMARY_FIELDS)
-			if campus_access else []
+		"can_apply_voucher": (
+			campus_access and eligible and cint(invoice.docstatus) == 1
+			and _cents(invoice.get("outstanding_amount")) > 0
+			and not active_voucher
 		),
+		"payment_vouchers": vouchers,
 	}
 
 
@@ -205,19 +310,25 @@ def _authorized_invoice(name, lock=False):
 	return invoice, eligible, campuses
 
 
-def _preview(invoice, eligible, voucher):
+def _preview(invoice, eligible, voucher, *, locked=False):
 	if not eligible or cint(invoice.docstatus) != 1:
 		frappe.throw(_("Vouchers require a submitted AUD course or trial invoice."))
 	if voucher.status != "Available":
 		frappe.throw(_("This voucher is {0}.").format(_(voucher.status.lower())))
+	if _is_expired(voucher):
+		frappe.throw(_("This voucher expired on {0}.").format(str(voucher.get("expiry_date"))[:10]))
 	outstanding = _cents(invoice.get("outstanding_amount"))
 	if outstanding <= 0:
 		frappe.throw(_("This invoice has no outstanding amount."))
+	if has_live_voucher(invoice.name, lock=locked):
+		frappe.throw(_("Only one payment voucher can be applied per invoice."))
 	applied = min(voucher.face_cents, outstanding)
 	return {
 		"invoice": invoice.name, "code": voucher.code, "face_cents": voucher.face_cents,
 		"outstanding_cents": outstanding, "applied_cents": applied,
 		"remaining_cents": outstanding - applied, "forfeited_cents": voucher.face_cents - applied,
+		"expiry_date": str(voucher.get("expiry_date"))[:10] if voucher.get("expiry_date") else None,
+		"note": voucher.get("note") or "",
 	}
 
 
@@ -251,7 +362,7 @@ def redeem(invoice, code, outstanding_cents, request_key):
 	if frappe.db.get_value(VOUCHER, {"request_key": key}, "name"):
 		frappe.throw(_("This confirmation ID was used for a different request."))
 
-	quote = _preview(doc, eligible, voucher)
+	quote = _preview(doc, eligible, voucher, locked=True)
 	if quote["outstanding_cents"] != cint(outstanding_cents):
 		return {"changed": True, "preview": quote}
 	amount = quote["applied_cents"] / 100
@@ -282,6 +393,8 @@ def _result(invoice, voucher):
 		"invoice": invoice, "code": voucher.code, "applied_cents": voucher.applied_cents,
 		"forfeited_cents": voucher.forfeited_cents, "remaining_cents": _cents(outstanding),
 		"reversed_at": voucher.reversed_at,
+		"expiry_date": str(voucher.get("expiry_date"))[:10] if voucher.get("expiry_date") else None,
+		"note": voucher.get("note") or "",
 	}
 
 
@@ -360,6 +473,8 @@ def reverse_invoice_vouchers(invoice, method=None):
 		})
 		voucher.save(ignore_permissions=True)
 		reversed_cents += voucher.applied_cents
+	if reversed_cents:
+		store_credit.sync_invoice_store_credit_snapshot(invoice.name, locked=True)
 	return reversed_cents / 100
 
 
@@ -370,7 +485,6 @@ def guard_voucher_journal_cancel(journal, method=None):
 		VOUCHER, {"funding_journal": journal.name},
 	):
 		frappe.throw(_("Cancel the invoice to reverse its payment voucher."))
-
 
 
 def lock_payment_invoice_references(payment, method=None):
@@ -411,9 +525,9 @@ def _lock_invoice_allocations(document, allocations, method):
 	document.flags.voucher_expected_outstanding = expected
 
 
-def has_live_voucher(invoice):
+def has_live_voucher(invoice, *, lock=True):
 	return bool(frappe.db.exists("DocType", VOUCHER) and frappe.db.get_value(
-		VOUCHER, {"invoice": invoice, "status": "Used", "reversed_at": ["is", "not set"]}, "name", for_update=True,
+		VOUCHER, {"invoice": invoice, "status": "Used", "reversed_at": ["is", "not set"]}, "name", for_update=lock,
 	))
 
 

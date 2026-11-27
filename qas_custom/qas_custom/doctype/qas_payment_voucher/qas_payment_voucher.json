@@ -8,6 +8,8 @@
   "code",
   "face_cents",
   "status",
+  "expiry_date",
+  "note",
   "issued_by",
   "voided_by",
   "voided_at",
@@ -50,6 +52,19 @@
    "label": "Status",
    "options": "Available\nUsed\nVoided",
    "default": "Available",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "expiry_date",
+   "fieldtype": "Date",
+   "label": "Expiry Date",
+   "in_list_view": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "note",
+   "fieldtype": "Small Text",
+   "label": "Activity / Note",
    "in_list_view": 1
   },
   {

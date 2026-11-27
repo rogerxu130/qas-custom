@@ -142,6 +142,15 @@ class TestReportRecords(TestCase):
         self.assertEqual(r['summary']['eligible_revenue'], 540)
         self.assertEqual(r['summary']['credit_used'], 340)
 
+    def test_voucher_application_ledger_is_counted_as_credit(self):
+        self.payment(200)
+        self.payment(340, 'Journal Entry', 'J-VOUCHER')
+        self.data['QAS Store Credit Ledger'] = [{'name': 'CV1', 'invoice': 'I1', 'journal_entry': 'J-VOUCHER', 'transaction_type': 'Voucher Application', 'debit_amount': 340}]
+        r = self.result()
+        self.assertTrue(r['complete'])
+        self.assertEqual(r['summary']['eligible_revenue'], 540)
+        self.assertEqual(r['summary']['credit_used'], 340)
+
     def test_unallocated_customer_credit_is_not_counted(self):
         self.data['QAS Store Credit Ledger'] = [{'name': 'C1', 'transaction_type': 'Top-up', 'credit_amount': 1500}]
         self.assertEqual(self.result()['summary']['eligible_revenue'], 0)

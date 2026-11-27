@@ -148,7 +148,7 @@ def _build_report(term, course):
     credit_ledger = _linked('QAS Store Credit Ledger', 'invoice', relevant,
         ['name', 'invoice', 'journal_entry', 'transaction_type', 'debit_amount', 'credit_amount'])
     credit_journals = {r['journal_entry']: r['invoice'] for r in credit_ledger
-                       if r.get('journal_entry') and r.get('transaction_type') == 'Invoice Application'}
+                       if r.get('journal_entry') and r.get('transaction_type') in ('Invoice Application', 'Voucher Application')}
     for name, journal in journals.items():
         if journal.get('qas_store_credit_invoice') and amount(journal.get('qas_store_credit_amount')) > 0:
             credit_journals[name] = journal['qas_store_credit_invoice']
@@ -199,7 +199,7 @@ def _build_report(term, course):
         bucket['sources'].append({'type': kind, 'name': voucher, 'component': key, 'amount': float(abs(value))})
     for row in credit_ledger:
         original = returns.get(row['invoice'], {}).get('return_against') or row['invoice']
-        if row.get('transaction_type') == 'Invoice Application' and amount(row.get('debit_amount')) and not row.get('journal_entry'):
+        if row.get('transaction_type') in ('Invoice Application', 'Voucher Application') and amount(row.get('debit_amount')) and not row.get('journal_entry'):
             # Legacy applications need review instead of trusting a stale snapshot.
             matching = any(j.get('qas_store_credit_invoice') == row['invoice'] and j.get('docstatus') == 1 for j in journals.values())
             if not matching:

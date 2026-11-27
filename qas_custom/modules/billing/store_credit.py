@@ -58,7 +58,7 @@ def get_store_credit_summary(parent: str | None = None, customer: str | None = N
 			fields.append("journal_entry")
 		rows = frappe.get_all(
 			LEDGER_DOCTYPE,
-			filters={"customer": customer},
+			filters={"customer": customer, "transaction_type": ["not in", VOUCHER_LEDGER_TYPES]},
 			fields=fields,
 			order_by="creation desc",
 			limit=limit,
@@ -702,13 +702,19 @@ def sync_cached_balance(parent: str | None, customer: str | None, balance: float
 def _invoice_store_credit_applied(invoice: str, *, locked=False) -> float:
 	if not _ledger_available() or not invoice:
 		return _invoice_store_credit_journal_amount(invoice)
-	filters = {"invoice": invoice, "transaction_type": ["in", ["Invoice Application", "Voucher Application"]]}
+	app_filters = {"invoice": invoice, "transaction_type": ["in", ["Invoice Application", "Voucher Application"]]}
+	rev_filters = {"invoice": invoice, "transaction_type": "Voucher Reversal"}
 	if locked:
-		rows = frappe.db.get_values(LEDGER_DOCTYPE, filters, "debit_amount", pluck=True, for_update=True)
-		ledger_amount = sum(map(flt, rows))
+		debits = frappe.db.get_values(LEDGER_DOCTYPE, app_filters, "debit_amount", pluck=True, for_update=True)
+		reversals = frappe.db.get_values(LEDGER_DOCTYPE, rev_filters, "credit_amount", pluck=True, for_update=True)
+		has_rows = bool(debits or reversals)
+		ledger_amount = max(0.0, sum(map(flt, debits)) - sum(map(flt, reversals)))
 	else:
-		ledger_amount = flt(frappe.db.get_value(LEDGER_DOCTYPE, filters, "sum(debit_amount)") or 0)
-	return ledger_amount or _invoice_store_credit_journal_amount(invoice)
+		debit_sum = flt(frappe.db.get_value(LEDGER_DOCTYPE, app_filters, "sum(debit_amount)") or 0)
+		reversal_sum = flt(frappe.db.get_value(LEDGER_DOCTYPE, rev_filters, "sum(credit_amount)") or 0)
+		has_rows = bool(debit_sum or reversal_sum)
+		ledger_amount = max(0.0, debit_sum - reversal_sum)
+	return ledger_amount if has_rows else _invoice_store_credit_journal_amount(invoice)
 
 
 def _invoice_store_credit_journal_amount(invoice: str) -> float:
