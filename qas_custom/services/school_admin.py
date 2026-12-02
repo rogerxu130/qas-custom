@@ -2182,6 +2182,18 @@ def resend_school_admin_invoice_data(invoice=None):
 	return payload
 
 
+def send_school_admin_tuition_payment_email_data(invoice=None):
+	from qas_custom.services.stripe_trial_payments import email_tuition_payment_link
+
+	_require_school_admin()
+	if not invoice:
+		frappe.throw(_("Invoice is required."))
+	doc = frappe.get_doc("Sales Invoice", invoice)
+	result = email_tuition_payment_link(doc)
+	_add_comment("Sales Invoice", doc.name, "Stripe payment email queued by School Admin.")
+	return result
+
+
 def mark_school_admin_invoice_paid_data(invoice=None, payload=None):
 	_require_school_admin()
 	if not payment_mutations_enabled():
@@ -7200,7 +7212,7 @@ def _attach_invoice_display_names(rows):
 
 
 def _build_invoice_payload(doc):
-	from qas_custom.services.stripe_trial_payments import payment_url
+	from qas_custom.services.stripe_trial_payments import can_email_tuition_link, payment_url
 	from qas_custom.services.payment_collection_requests import get_invoice_payment_request_summary
 
 	doc = frappe.get_doc("Sales Invoice", doc) if isinstance(doc, str) else doc
@@ -7208,6 +7220,7 @@ def _build_invoice_payload(doc):
 	payload["docstatus"] = cint(doc.docstatus)
 	payload["status_label"] = _invoice_status_label(doc)
 	payload["online_payment_url"] = payment_url(doc)
+	payload["can_email_tuition_payment_link"] = can_email_tuition_link(doc)
 	payload["items"] = [_child_payload(row) for row in doc.get("items", [])]
 	payload["adjustments"] = [_invoice_adjustment_payload(row) for row in _invoice_adjustment_rows(doc)]
 	payload.update(_invoice_edit_totals(doc))

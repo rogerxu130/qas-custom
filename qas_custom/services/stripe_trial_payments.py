@@ -1,4 +1,4 @@
-"""Trial-invoice Checkout: all eligible Live parents, restricted full-flow Test payments."""
+"""Stripe Checkout for trial, order and individually requested tuition payments."""
 from __future__ import annotations
 
 import base64
@@ -81,6 +81,40 @@ def linked_order(doc):
 		return None
 	return order
 
+def tuition_invoice(doc):
+	from qas_custom.services.order_invoices import is_order_invoice
+
+	return doc.get('qas_invoice_type') == 'Course' and not is_order_invoice(doc) and not is_trial(doc)
+
+
+def tuition_owner(doc):
+	from qas_custom.modules.notifications.commands import _parent_from_invoice_enrollments
+
+	if not tuition_invoice(doc) or not doc.get('customer'):
+		return None
+	parent = doc.get('parent') or _parent_from_invoice_enrollments(doc)
+	if not parent:
+		parents = frappe.get_all('Parent', filters={'customer': doc.customer}, pluck='name', limit_page_length=2)
+		if len(parents) != 1:
+			return None
+		parent = parents[0]
+	owner = frappe.db.get_value('Parent', parent, ['customer', 'status'], as_dict=True)
+	return parent if owner and owner.customer == doc.customer and owner.status == 'Active' else None
+
+
+def eligible_balance(doc, config):
+	return bool(configured(config) and doc.get('company') == config.company
+		and cint(doc.docstatus) == 1 and not cint(doc.get('is_return'))
+		and not (config.mode == 'Live' and cint(doc.get('qas_stripe_test')))
+		and doc.get('currency') == 'AUD' and cents(payable_amount(doc)) > 0)
+
+
+def can_email_tuition_link(doc):
+	config = settings()
+	return bool(config and config.mode == 'Live' and not support_request()
+		and tuition_invoice(doc) and eligible_balance(doc, config))
+
+
 def payable_amount(doc, *, locked=False):
 	from qas_custom.services.order_invoices import is_order_invoice, financials
 	amount = get_invoice_payable_amount(doc, locked=True) if locked else get_invoice_payable_amount(doc)
@@ -112,12 +146,14 @@ def supported_invoice(doc):
 	return bool(linked_order(doc)) if is_order_invoice(doc) else is_trial(doc)
 
 
-def eligible(doc, config):
-	return bool(configured(config) and doc.get('company') == config.company
-		and cint(doc.docstatus) == 1 and not cint(doc.get('is_return'))
-		and not (config.mode == 'Live' and cint(doc.get('qas_stripe_test')))
-		and doc.get('currency') == 'AUD' and supported_invoice(doc) and payment_parent(doc, config)
-		and cents(payable_amount(doc)) > 0)
+def matches_payment_owner(doc, config, tuition_parent):
+	if tuition_parent:
+		return config.mode == 'Live' and tuition_owner(doc) == tuition_parent
+	return supported_invoice(doc) and bool(payment_parent(doc, config))
+
+
+def eligible(doc, config, tuition_parent=None):
+	return eligible_balance(doc, config) and matches_payment_owner(doc, config, tuition_parent)
 
 
 def support_request():
@@ -125,8 +161,11 @@ def support_request():
 	return bool(request and request.headers.get('X-QAS-Support-View-Token'))
 
 
-def sign_token(invoice, parent, config, expires=None):
-	payload = json.dumps([invoice, parent, config.mode, expires or int(time.time()) + 30 * 86400], separators=(',', ':'))
+def sign_token(invoice, parent, config, expires=None, *, tuition=False):
+	fields = [invoice, parent, config.mode, expires or int(time.time()) + 30 * 86400]
+	if tuition:
+		fields.append('tuition')
+	payload = json.dumps(fields, separators=(',', ':'))
 	encoded = base64.urlsafe_b64encode(payload.encode()).decode().rstrip('=')
 	digest = hmac.new(config.get_password('signing_secret').encode(), encoded.encode(), hashlib.sha256).hexdigest()
 	return encoded + '.' + digest
@@ -140,10 +179,10 @@ def decode_token(token, config):
 		expected = hmac.new(config.get_password('signing_secret').encode(), encoded.encode(), hashlib.sha256).hexdigest()
 		if not hmac.compare_digest(signature, expected):
 			raise ValueError()
-		invoice, parent, mode, expires = json.loads(base64.urlsafe_b64decode(encoded + '=' * (-len(encoded) % 4)))
-		if mode != config.mode or int(expires) < int(time.time()):
+		invoice, parent, mode, expires, *scope = json.loads(base64.urlsafe_b64decode(encoded + '=' * (-len(encoded) % 4)))
+		if scope not in ([], ['tuition']) or mode != config.mode or int(expires) < int(time.time()):
 			raise ValueError()
-		return invoice, parent
+		return invoice, parent, bool(scope)
 	except (ValueError, TypeError, KeyError, UnicodeError):
 		frappe.throw('Payment link is invalid or expired.', frappe.PermissionError)
 
@@ -152,32 +191,82 @@ def payment_url(doc):
 	config = settings()
 	if support_request() or not eligible(doc, config):
 		return ''
+	return payment_page(doc) + '#' + urlencode({'token': sign_token(doc.name, payment_parent(doc, config).name, config)})
+
+
+def payment_page(doc, tuition=False):
 	from qas_custom.modules.billing.presentation import parent_portal_invoice_link
+
 	portal = parent_portal_invoice_link(doc.name).split('/invoices', 1)[0]
-	route = '/order-payment#' if linked_order(doc) else '/trial-payment#'
-	return portal + route + urlencode({'token': sign_token(doc.name, payment_parent(doc, config).name, config)})
+	if tuition:
+		return portal + '/tuition-payment'
+	return portal + ('/order-payment' if linked_order(doc) else '/trial-payment')
+
+
+def email_tuition_payment_link(doc):
+	from frappe.utils import escape_html, validate_email_address
+	from qas_custom.modules.notifications.commands import _invoice_recipient
+	from qas_custom.utils.environment import sendmail_or_skip
+
+	config = settings()
+	if (not config or config.mode != 'Live' or support_request()
+		or not tuition_invoice(doc) or not eligible_balance(doc, config)):
+		frappe.throw('This tuition invoice is not available for Stripe payment.')
+	parent = tuition_owner(doc)
+	if not parent:
+		frappe.throw('This invoice needs a matching active parent account before a payment email can be sent.')
+	recipient = _invoice_recipient(doc)
+	email = (recipient.get('email') or '').strip()
+	if recipient.get('parent') != parent or not email or ',' in email or validate_email_address(email) != email:
+		frappe.throw('No valid email address was found for the parent on this invoice.')
+	validate_accounts(config)
+	url = payment_page(doc, tuition=True) + '#' + urlencode({'token': sign_token(doc.name, parent, config, tuition=True)})
+	result = sendmail_or_skip(
+		action='tuition_stripe_payment_link',
+		recipients=[email],
+		subject=f'Queensland Art School | Pay invoice {doc.name} by card',
+		message=(
+			f'<p>Here is the requested online payment link for Queensland Art School tuition invoice '
+			f'<strong>{escape_html(doc.name)}</strong>.</p>'
+			f'<p><a href="{escape_html(url)}">Pay with Stripe</a></p>'
+			'<p>The link uses the current balance and is valid for 30 days. '
+			'If you have already paid by bank transfer, please wait for the school to record your payment before using this link.</p>'
+		),
+		reference_doctype='Sales Invoice',
+		reference_name=doc.name,
+		delayed=True,
+	)
+	if isinstance(result, dict) and result.get('skipped'):
+		frappe.throw(result.get('reason') or 'The payment email could not be queued.')
+	if not result:
+		frappe.throw('The payment email could not be queued.')
+	return {'recipient': email}
 
 
 def authorize(token):
 	config = settings()
 	if support_request() or not configured(config):
 		frappe.throw('Online payment is not available.', frappe.PermissionError)
-	invoice, parent_name = decode_token(token, config)
+	invoice, parent_name, tuition = decode_token(token, config)
 	doc = frappe.get_doc('Sales Invoice', invoice)
-	parent = payment_parent(doc, config)
-	if not parent or parent.name != parent_name or not supported_invoice(doc) or doc.company != config.company:
+	if tuition:
+		parent = tuition_owner(doc) if config.mode == 'Live' else None
+	else:
+		parent = getattr(payment_parent(doc, config), 'name', None) if supported_invoice(doc) else None
+	if not parent or parent != parent_name or doc.company != config.company:
 		frappe.throw('Online payment is not available.', frappe.PermissionError)
-	return doc, config
+	return doc, config, parent_name if tuition else None
 
 
 def summary(token):
 	from frappe.sessions import get_csrf_token
-	doc, config = authorize(token)
+	doc, config, tuition_parent = authorize(token)
 	latest = frappe.get_all(PAYMENT, filters={'invoice': doc.name, 'mode': config.mode},
 		fields=['status'], order_by='creation desc', limit_page_length=1)
 	state = latest[0].status if latest else ''
-	can_pay = eligible(doc, config) and state not in ('Needs Review', 'Retry', 'Test Paid', 'Paid')
-	return {'invoice': doc.name, 'invoice_type': 'Order Invoice' if linked_order(doc) else 'Trial Invoice', 'amount': max(0, cents(payable_amount(doc))) / 100,
+	can_pay = eligible(doc, config, tuition_parent) and state not in ('Needs Review', 'Retry', 'Test Paid', 'Paid')
+	invoice_type = 'Tuition Invoice' if tuition_parent else ('Order Invoice' if linked_order(doc) else 'Trial Invoice')
+	return {'invoice': doc.name, 'invoice_type': invoice_type, 'amount': max(0, cents(payable_amount(doc))) / 100,
 		'currency': doc.currency, 'mode': config.mode, 'can_pay': can_pay,
 		'status': state, 'settled': cint(doc.docstatus) == 1 and cents(get_invoice_payable_amount(doc)) <= 0,
 		'csrf_token': get_csrf_token()}
@@ -196,14 +285,14 @@ def stripe_request(config, method, path, data=None, idempotency_key=None):
 
 
 def start_checkout(token):
-	doc, config = authorize(token)
+	doc, config, tuition_parent = authorize(token)
 	validate_accounts(config)
 	# Redis serialises our external calls, DB locks coordinate accounting writes.
 	with frappe.cache.lock('qas-stripe:' + doc.name, timeout=90, blocking_timeout=5):
 		lock_order(doc)
 		frappe.db.sql('select name from `tabSales Invoice` where name=%s for update', doc.name)
 		doc.reload()
-		if not eligible(doc, config):
+		if not eligible(doc, config, tuition_parent):
 			frappe.throw('This invoice is no longer available for online payment.')
 		if config.mode == 'Test':
 			from qas_custom.modules.billing.store_credit import get_invoice_store_credit_applied
@@ -219,7 +308,8 @@ def start_checkout(token):
 			session = stripe_request(config, 'GET', 'checkout/sessions/' + attempt.checkout_session)
 			if session.get('payment_status') == 'paid' or session.get('status') == 'complete':
 				frappe.throw('Payment is being confirmed. Please refresh shortly.')
-			if session.get('status') == 'open' and attempt.amount_cents == amount:
+			session_parent = (session.get('metadata') or {}).get('qas_tuition_parent')
+			if session.get('status') == 'open' and attempt.amount_cents == amount and session_parent == tuition_parent:
 				return {'url': checked_checkout_url(session.get('url')), 'attempt': attempt.name}
 			if session.get('status') == 'open':
 				stripe_request(config, 'POST', 'checkout/sessions/' + attempt.checkout_session + '/expire')
@@ -240,19 +330,19 @@ def start_checkout(token):
 				'full_test_flow': cint(config.mode == 'Test')}).insert(ignore_permissions=True)
 		# Persist idempotency identity BEFORE network access. Retry uses exactly the same payload.
 		frappe.db.commit()
-		from qas_custom.modules.billing.presentation import parent_portal_invoice_link
-		portal = parent_portal_invoice_link(doc.name).split('/invoices', 1)[0]
 		# Stable return URL allows retry after a timeout with the same idempotency key.
-		route = '/order-payment' if linked_order(doc) else '/trial-payment'
-		return_url = portal + route + '?attempt=' + attempt.name
+		return_url = payment_page(doc, tuition=bool(tuition_parent)) + '?attempt=' + attempt.name
+		invoice_label = 'tuition' if tuition_parent else ('order' if linked_order(doc) else 'trial')
 		data = {'mode': 'payment', 'locale': 'en', 'payment_method_types[0]': 'card',
 			'line_items[0][price_data][currency]': 'aud',
 			'line_items[0][price_data][unit_amount]': attempt.amount_cents,
-			'line_items[0][price_data][product_data][name]': ('QAS order invoice ' if linked_order(doc) else 'QAS trial invoice ') + doc.name,
+			'line_items[0][price_data][product_data][name]': f'QAS {invoice_label} invoice {doc.name}',
 			'line_items[0][quantity]': 1, 'client_reference_id': attempt.name,
 			'metadata[qas_attempt]': attempt.name, 'metadata[qas_invoice]': doc.name,
 			'payment_intent_data[metadata][qas_attempt]': attempt.name,
 			'success_url': return_url + '&result=success', 'cancel_url': return_url + '&result=cancel'}
+		if tuition_parent:
+			data['metadata[qas_tuition_parent]'] = tuition_parent
 		session = stripe_request(config, 'POST', 'checkout/sessions', data, 'qas-trial-' + attempt.name)
 		attempt.reload()
 		if attempt.status in ('Paid', 'Test Paid', 'Needs Review', 'Retry') or attempt.payment_entry:
@@ -264,7 +354,7 @@ def start_checkout(token):
 		frappe.db.commit()
 		# If balance changed during an uncertain creation, never send customer to stale Checkout.
 		doc.reload()
-		if not eligible(doc, config) or cents(payable_amount(doc)) != attempt.amount_cents:
+		if not eligible(doc, config, tuition_parent) or cents(payable_amount(doc)) != attempt.amount_cents:
 			stripe_request(config, 'POST', 'checkout/sessions/' + attempt.checkout_session + '/expire')
 			attempt.status = 'Expired'
 			attempt.save(ignore_permissions=True)
@@ -362,7 +452,8 @@ def settle(session, config, event_id):
 	frappe.db.sql('select name from `tabSales Invoice` where name=%s for update', attempt.invoice)
 	doc = frappe.get_doc('Sales Invoice', attempt.invoice, for_update=True)
 	# Rollout gating remains enforced, but disabling checkout must not discard money already received.
-	if (not payment_parent(doc, config) or not supported_invoice(doc) or cint(doc.docstatus) != 1 or cint(doc.get('is_return'))
+	if (not matches_payment_owner(doc, config, session['metadata'].get('qas_tuition_parent'))
+		or cint(doc.docstatus) != 1 or cint(doc.get('is_return'))
 		or doc.company != config.company or doc.currency != 'AUD'
 		or (config.mode == 'Live' and cint(doc.get('qas_stripe_test')))
 		or cents(payable_amount(doc, locked=True)) != attempt.amount_cents):

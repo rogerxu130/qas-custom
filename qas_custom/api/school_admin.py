@@ -226,6 +226,7 @@ from qas_custom.services.school_admin import (
 	reschedule_school_admin_inquiry_data,
 	redeem_school_admin_voucher_data,
 	resend_school_admin_invoice_data,
+	send_school_admin_tuition_payment_email_data,
 	send_school_admin_trial_class_reminder_data,
 	save_school_admin_setup_record_data,
 	school_admin_global_search_data,
@@ -1142,6 +1143,11 @@ def school_admin_submit_invoice(invoice=None, send_notifications=True, payload=N
 @frappe.whitelist()
 def school_admin_resend_invoice(invoice=None):
 	return resend_school_admin_invoice_data(invoice=invoice)
+
+
+@frappe.whitelist(methods=["POST"])
+def school_admin_send_tuition_payment_email(invoice=None):
+	return send_school_admin_tuition_payment_email_data(invoice=invoice)
 
 
 @frappe.whitelist()

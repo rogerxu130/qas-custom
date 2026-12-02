@@ -217,7 +217,7 @@ class OrderPayments(unittest.TestCase):
         self.assertEqual(self.attempt.receipt_queued, 1)
 
     def test_authorization_rechecks_token_owner(self):
-        self.ns['decode_token'] = lambda token, config: ('OI-1', 'P2')
+        self.ns['decode_token'] = lambda token, config: ('OI-1', 'P2', False)
         with self.assertRaises(ValueError): self.ns['authorize']('token')
 
     def test_support_view_cannot_create_payment_links(self):
@@ -235,7 +235,7 @@ class OrderPayments(unittest.TestCase):
     def checkout(self, during_create=None):
         presentation = ModuleType('qas_custom.modules.billing.presentation')
         presentation.parent_portal_invoice_link = lambda name: 'https://portal.example/invoices'
-        self.ns['authorize'] = lambda token: (self.invoice, self.config)
+        self.ns['authorize'] = lambda token: (self.invoice, self.config, None)
         self.ns['validate_accounts'] = Mock()
         original_get_doc = self.frappe.get_doc
 

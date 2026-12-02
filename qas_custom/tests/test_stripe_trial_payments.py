@@ -30,11 +30,57 @@ class StripeTrialPaymentTests(TestCase):
 	def test_scoped_token_tampering_expiry_and_mode(self):
 		with patch.object(p.time, 'time', return_value=1000), patch.object(p.frappe, 'throw', side_effect=ValueError):
 			token = p.sign_token('2600001', 'P1', self.config, expires=2000)
-			self.assertEqual(p.decode_token(token, self.config), ('2600001', 'P1'))
+			self.assertEqual(p.decode_token(token, self.config), ('2600001', 'P1', False))
+			tuition_token = p.sign_token('2600001', 'P1', self.config, expires=2000, tuition=True)
+			self.assertEqual(p.decode_token(tuition_token, self.config), ('2600001', 'P1', True))
 			with self.assertRaises(ValueError): p.decode_token(token + 'x', self.config)
 			with self.assertRaises(ValueError): p.decode_token(p.sign_token('2600001', 'P1', self.config, expires=900), self.config)
 			self.config.mode = 'Live'
 			with self.assertRaises(ValueError): p.decode_token(token, self.config)
+
+	def test_course_invoice_link_requires_opt_in_and_matches_current_parent(self):
+		self.config.mode = 'Live'
+		self.invoice.update(qas_invoice_type='Course', source_type='Enrollment')
+		owner = frappe._dict(customer='C1', status='Active')
+		with patch.object(p, 'configured', return_value=True), patch.object(p, 'settings', return_value=self.config), \
+			patch.object(p, 'support_request', return_value=False), patch.object(p, 'is_trial', return_value=False), \
+			patch.object(p, 'get_invoice_payable_amount', return_value=30) as amount, \
+			patch.object(p.frappe, 'db', MagicMock()), patch.object(p.frappe, 'get_doc', return_value=self.invoice), \
+			patch.object(p.frappe, 'throw', side_effect=ValueError):
+			p.frappe.db.get_value.return_value = owner
+			self.assertEqual(p.payment_url(self.invoice), '')
+			self.assertTrue(p.can_email_tuition_link(self.invoice))
+			with self.assertRaises(ValueError):
+				p.authorize(p.sign_token(self.invoice.name, 'P1', self.config))
+			token = p.sign_token(self.invoice.name, 'P1', self.config, tuition=True)
+			self.assertEqual(p.authorize(token), (self.invoice, self.config, 'P1'))
+			self.assertTrue(p.eligible(self.invoice, self.config, 'P1'))
+			amount.return_value = 0
+			self.assertFalse(p.eligible(self.invoice, self.config, 'P1'))
+			owner.customer = 'C2'
+			with self.assertRaises(ValueError):
+				p.authorize(token)
+
+	def test_manual_email_queues_only_for_invoice_parent(self):
+		self.config.mode = 'Live'
+		self.invoice.update(qas_invoice_type='Course', source_type='Enrollment')
+		with patch.object(p, 'settings', return_value=self.config), patch.object(p, 'support_request', return_value=False), \
+			patch.object(p, 'is_trial', return_value=False), patch.object(p, 'eligible_balance', return_value=True), \
+			patch.object(p, 'tuition_owner', return_value='P1'), patch.object(p, 'validate_accounts'), \
+			patch.object(p, 'payment_page', return_value='https://portal.example/tuition-payment'), \
+			patch('qas_custom.modules.notifications.commands._invoice_recipient', return_value={
+				'parent': 'P1', 'email': 'parent@example.com'
+			}) as recipient, patch('qas_custom.utils.environment.sendmail_or_skip') as send, \
+			patch.object(p.frappe, 'throw', side_effect=ValueError):
+			self.assertEqual(p.email_tuition_payment_link(self.invoice), {'recipient': 'parent@example.com'})
+			self.assertEqual(send.call_args.kwargs['recipients'], ['parent@example.com'])
+			self.assertEqual(send.call_args.kwargs['reference_name'], self.invoice.name)
+			self.assertIn('https://portal.example/tuition-payment#token=', send.call_args.kwargs['message'])
+			send.reset_mock()
+			recipient.return_value['parent'] = 'P2'
+			with self.assertRaises(ValueError):
+				p.email_tuition_payment_link(self.invoice)
+			send.assert_not_called()
 
 	def test_pilot_uses_owner_not_contact_email_or_logged_in_operator(self):
 		parent = frappe._dict(name='P1', linked_user=p.TEST_USER, email='other@example.com', customer='C1', status='Active')
@@ -144,7 +190,7 @@ class CheckoutLifecycleTests(TestCase):
 		self.attempt.insert.return_value=self.attempt
 		self.stack = __import__('contextlib').ExitStack()
 		self.addCleanup(self.stack.close)
-		for name,value in [('authorize',(self.doc,self.config)),('eligible',True),('get_invoice_payable_amount',30),('validate_accounts',None)]:
+		for name,value in [('authorize',(self.doc,self.config,None)),('eligible',True),('get_invoice_payable_amount',30),('validate_accounts',None)]:
 			self.stack.enter_context(patch.object(p,name,return_value=value))
 		self.stack.enter_context(patch('qas_custom.modules.billing.store_credit.get_invoice_store_credit_applied', return_value=0))
 		self.stack.enter_context(patch.object(p.frappe,'cache',MagicMock()))
@@ -201,6 +247,29 @@ class LivePaymentPostingTests(TestCase):
 	setUp = StripeTrialPaymentTests.setUp
 	session_and_attempt = StripeTrialPaymentTests.session_and_attempt
 	settle_context = StripeTrialPaymentTests.settle_context
+
+	def test_tuition_settlement_requires_original_parent_and_current_balance(self):
+		self.config.mode = 'Live'
+		self.invoice.update(qas_invoice_type='Course', source_type='Enrollment')
+		self.invoice.add_comment = MagicMock()
+		entry = frappe._dict(name='PE1')
+		balances = [30]
+		with patch.object(p.frappe, 'db', MagicMock()), patch.object(p, 'is_trial', return_value=False), \
+			patch.object(p, 'get_invoice_payable_amount', side_effect=lambda doc, **kwargs: balances[0]), \
+			patch.object(p, 'payment_mutations_enabled', return_value=True), \
+			patch.object(p, 'create_payment_entry', return_value=entry) as create, \
+			patch('qas_custom.services.school_admin._enqueue_paid_receipt', return_value={'queued': True}) as receipt, \
+			patch('qas_custom.modules.notifications.commands.notify_stripe_invoice_paid'):
+			p.frappe.db.get_value.return_value = frappe._dict(customer='C1', status='Active')
+			for parent, balance, outcome in [('P2', 30, 'Needs Review'), ('P1', 15, 'Needs Review'), ('P1', 30, 'Paid')]:
+				session, attempt = self.session_and_attempt('Live')
+				with self.subTest(parent=parent, balance=balance), self.settle_context(attempt):
+					session['metadata']['qas_tuition_parent'] = parent
+					balances[0] = balance
+					p.settle(session, self.config, 'evt1')
+					self.assertEqual(attempt.status, outcome)
+			create.assert_called_once()
+			receipt.assert_called_once()
 
 	def test_live_confirmation_posts_once_and_queues_receipt(self):
 		session,attempt=self.session_and_attempt('Live');self.config.mode='Live'
