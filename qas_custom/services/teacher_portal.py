@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from datetime import datetime
 import json
 import mimetypes
 from urllib.parse import urlencode
+from zoneinfo import ZoneInfo
 
 from qas_custom.services.term_media import annotate_media, assert_media_available
 
@@ -19,6 +21,22 @@ from qas_custom.services.display_labels import get_makeup_voucher_label, get_stu
 from qas_custom.services.support_view import get_support_view_teacher, get_support_view_token, reject_support_view_write
 
 
+BRISBANE_ZONE = ZoneInfo("Australia/Brisbane")
+TEACHER_ATTENDANCE_LOOKBACK_DAYS = 7
+TEACHER_UPCOMING_WINDOW_DAYS = 14
+CLOSED_TERM_STATUSES = {"Completed", "Archived"}
+UNMARKED_ATTENDANCE_STATUSES = {"", "To be started"}
+WEEKLY_TIMESLOT_FIELDS = [
+    "name",
+    "term",
+    "course",
+    "campus",
+    "classroom",
+    "teacher",
+    "day_of_week",
+    "start_time",
+    "end_time",
+]
 SPECIAL_ENROLLMENT_TYPES = {"Trial", "Makeup", "Pay-as-you-go"}
 NON_ATTENDING_ATTENDANCE_STATUSES = {"Cancelled", "Leave"}
 TEACHER_BLOCKED_ATTENDANCE_STATUSES = {"Cancelled", "Leave"}
@@ -43,10 +61,18 @@ def get_teacher_csrf_token_data():
     }
 
 
-def get_teacher_sessions_data(from_date=None, to_date=None):
+def get_teacher_sessions_data(from_date=None, to_date=None, view=None):
     teacher = _require_teacher()
-    start_date = getdate(from_date or today())
-    end_date = getdate(to_date or add_days(start_date, 14))
+    now_brisbane = _brisbane_now()
+    today_brisbane = now_brisbane.date()
+    is_past_view = (view or "").strip() == "past_7"
+
+    if is_past_view:
+        start_date = getdate(add_days(today_brisbane, -TEACHER_ATTENDANCE_LOOKBACK_DAYS))
+        end_date = today_brisbane
+    else:
+        start_date = getdate(from_date or today_brisbane)
+        end_date = getdate(to_date or add_days(start_date, TEACHER_UPCOMING_WINDOW_DAYS))
 
     timeslot_rows = _get_teacher_timeslots(teacher.name)
     timeslot_map = {row["name"]: row for row in timeslot_rows}
@@ -78,8 +104,23 @@ def get_teacher_sessions_data(from_date=None, to_date=None):
     session_rows = list({row["name"]: row for row in session_rows}.values())
     override_timeslots = _get_timeslot_map([row.get("weekly_timeslot") for row in session_rows])
     timeslot_map.update(override_timeslots)
+    term_status_map = _get_term_status_map([row.get("term") for row in timeslot_map.values()])
 
-    attendance_by_session = _get_attendance_by_session([row["name"] for row in session_rows])
+    eligible_sessions = []
+    for session in session_rows:
+        if (session.get("status") or "").strip() == "Cancelled":
+            continue
+        timeslot = session_timeslot(session, timeslot_map.get(session.get("weekly_timeslot")))
+        if not timeslot or _resolved_session_teacher(session, timeslot) != teacher.name:
+            continue
+        if _is_term_closed(term_status_map.get(timeslot.get("term"))):
+            continue
+        if is_past_view and getdate(session.get("session_date")) == today_brisbane:
+            if not _has_session_started_today(timeslot.get("start_time"), now_brisbane.time()):
+                continue
+        eligible_sessions.append((session, timeslot))
+
+    attendance_by_session = _get_attendance_by_session([session["name"] for session, _ in eligible_sessions])
     visible_attendance_by_session = {
         session_id: _visible_attendance_rows(rows)
         for session_id, rows in attendance_by_session.items()
@@ -93,11 +134,7 @@ def get_teacher_sessions_data(from_date=None, to_date=None):
         ]
     )
     items = []
-    for session in session_rows:
-        timeslot = session_timeslot(session, timeslot_map.get(session.get("weekly_timeslot")))
-        if not timeslot or _resolved_session_teacher(session, timeslot) != teacher.name:
-            continue
-
+    for session, timeslot in eligible_sessions:
         attendance_rows = attendance_by_session.get(session["name"], [])
         visible_attendance_rows = visible_attendance_by_session.get(session["name"], [])
         special_counts = _count_special_students(visible_attendance_rows)
@@ -113,6 +150,7 @@ def get_teacher_sessions_data(from_date=None, to_date=None):
                 "classroom": timeslot.get("classroom"),
                 "status": session.get("status"),
                 "student_count": len(visible_attendance_rows),
+                "unmarked_count": _count_unmarked_rows(visible_attendance_rows),
                 "leave_count": _count_leave_rows(attendance_rows),
                 "special_students": special_counts,
                 "special_needs_count": _count_students_with_teaching_notes(
@@ -121,7 +159,7 @@ def get_teacher_sessions_data(from_date=None, to_date=None):
             }
         )
 
-    items.sort(key=_teacher_session_sort_key)
+    items.sort(key=_teacher_session_past_sort_key if is_past_view else _teacher_session_sort_key)
     return {"items": items}
 
 
@@ -133,6 +171,12 @@ def get_teacher_session_detail_data(course_session=None):
     session = _get_owned_session(course_session, teacher.name)
     timeslot = _get_timeslot(session.get("weekly_timeslot"))
     timeslot = session_timeslot(session, timeslot)
+    term_status = _get_term_status((timeslot or {}).get("term")) if timeslot else None
+    attendance_editable, attendance_readonly_reason = _get_teacher_attendance_edit_state(
+        session,
+        term_status=term_status,
+        today_date=_brisbane_now().date(),
+    )
     all_attendance_rows = _get_attendance_rows([session["name"]])
     attendance_rows = _visible_attendance_rows(all_attendance_rows)
     student_map = _get_student_map([row.get("student") for row in attendance_rows if row.get("student")])
@@ -179,7 +223,10 @@ def get_teacher_session_detail_data(course_session=None):
             "classroom": timeslot.get("classroom") if timeslot else None,
             "status": session.get("status"),
             "student_count": len(attendance_rows),
+            "unmarked_count": _count_unmarked_rows(attendance_rows),
             "leave_count": _count_leave_rows(all_attendance_rows),
+            "attendance_editable": attendance_editable,
+            "attendance_readonly_reason": attendance_readonly_reason,
         },
         "students": students,
         "homeworks": _get_homework_rows(session["name"]),
@@ -204,6 +251,10 @@ def update_teacher_attendance_data(course_session=None, updates=None):
     updates = _parse_attendance_updates(updates)
     if not updates:
         frappe.throw(_("No attendance updates were provided."))
+
+    today_brisbane = _brisbane_now().date()
+    initial_slot = _get_timeslot(session.get("weekly_timeslot")) if session.get("weekly_timeslot") else None
+    _assert_teacher_attendance_editable(session, initial_slot, today_date=today_brisbane)
 
     # One request can mark several students. Acquire Student locks in a stable
     # order regardless of the payload order to avoid cross-request deadlocks.
@@ -232,7 +283,9 @@ def update_teacher_attendance_data(course_session=None, updates=None):
         def validate_mark(*, course_session, attendance_row, session, slot, row):
             if _resolved_session_teacher(session, slot) != teacher.name:
                 frappe.throw(_("You do not have access to this course session."), frappe.PermissionError)
-            if row is not None:
+            if row is None:
+                _assert_teacher_attendance_editable(session, slot, today_date=today_brisbane)
+            else:
                 _is_blocked_teacher_attendance_update(course_session, attendance_row, update, current=row)
         update_attendance_status(
             course_session=session["name"],
@@ -524,20 +577,86 @@ def _build_teacher_payload(teacher):
     }
 
 
+def _brisbane_now() -> datetime:
+    return datetime.now(BRISBANE_ZONE)
+
+
+def _has_session_started_today(start_time, current_time) -> bool:
+    if start_time in (None, ""):
+        return True
+    try:
+        return get_time(start_time) <= current_time
+    except (TypeError, ValueError):
+        return True
+
+
+def _get_term_status_map(term_names):
+    names = sorted({str(name).strip() for name in term_names if name and str(name).strip()})
+    if not names:
+        return {}
+    rows = frappe.get_all(
+        "Term",
+        filters={"name": ["in", names]},
+        fields=["name", "status"],
+        limit_page_length=0,
+    )
+    return {row["name"]: (row.get("status") or "").strip() for row in rows}
+
+
+def _get_term_status(term_name: str | None):
+    if not term_name:
+        return None
+    status = frappe.db.get_value("Term", term_name, "status")
+    return (status or "").strip() or None
+
+
+def _is_term_closed(term_status: str | None) -> bool:
+    return (term_status or "").strip() in CLOSED_TERM_STATUSES
+
+
+def _get_teacher_attendance_edit_state(session, term_status=None, today_date=None):
+    if (session.get("status") or "").strip() == "Cancelled":
+        return False, _("This class session was cancelled.")
+    if _is_term_closed(term_status):
+        return False, _("This term is closed. Please ask an administrator to update attendance.")
+
+    if "session_date" not in session:
+        return True, ""
+
+    raw_date = session.get("session_date")
+    if not raw_date:
+        return False, _("This class session does not have a valid date.")
+
+    session_date = getdate(raw_date)
+    current_date = getdate(today_date or _brisbane_now().date())
+    earliest_date = getdate(add_days(current_date, -TEACHER_ATTENDANCE_LOOKBACK_DAYS))
+
+    if session_date > current_date:
+        return False, _("Attendance can be marked on the class day or within 7 days after class.")
+    if session_date < earliest_date:
+        return False, _(
+            "Attendance can only be updated within 7 days after the class. Please ask an administrator for older changes."
+        )
+    return True, ""
+
+
+def _assert_teacher_attendance_editable(session, timeslot=None, today_date=None):
+    term_name = (timeslot or {}).get("term")
+    term_status = _get_term_status(term_name) if term_name else None
+    editable, reason = _get_teacher_attendance_edit_state(
+        session,
+        term_status=term_status,
+        today_date=today_date,
+    )
+    if not editable:
+        frappe.throw(reason)
+
+
 def _get_teacher_timeslots(teacher_name: str):
     return frappe.get_all(
         "Weekly Timeslot",
         filters={"teacher": teacher_name},
-        fields=[
-            "name",
-            "course",
-            "campus",
-            "classroom",
-            "teacher",
-            "day_of_week",
-            "start_time",
-            "end_time",
-        ],
+        fields=WEEKLY_TIMESLOT_FIELDS,
         order_by="day_of_week asc, start_time asc",
     )
 
@@ -549,16 +668,7 @@ def _get_timeslot(timeslot_name: str | None):
     return frappe.db.get_value(
         "Weekly Timeslot",
         timeslot_name,
-        [
-            "name",
-            "course",
-            "campus",
-            "classroom",
-            "teacher",
-            "day_of_week",
-            "start_time",
-            "end_time",
-        ],
+        WEEKLY_TIMESLOT_FIELDS,
         as_dict=True,
     )
 
@@ -570,7 +680,7 @@ def _get_timeslot_map(timeslot_names):
     rows = frappe.get_all(
         "Weekly Timeslot",
         filters={"name": ["in", timeslot_names]},
-        fields=["name", "course", "campus", "classroom", "teacher", "day_of_week", "start_time", "end_time"],
+        fields=WEEKLY_TIMESLOT_FIELDS,
         limit_page_length=0,
     )
     return {row.get("name"): row for row in rows}
@@ -591,6 +701,30 @@ def _teacher_session_sort_key(item):
             pass
     return (
         str(item.get("session_date") or "9999-12-31"),
+        *time_key,
+        str(item.get("id") or item.get("session_id") or "").casefold(),
+    )
+
+
+def _teacher_session_past_sort_key(item):
+    date_ordinal = 0
+    raw_date = item.get("session_date")
+    if raw_date:
+        try:
+            date_ordinal = getdate(raw_date).toordinal()
+        except (TypeError, ValueError):
+            date_ordinal = 0
+
+    time_key = (1, 0)
+    start_time = item.get("start_time")
+    if start_time:
+        try:
+            parsed_time = get_time(start_time)
+            time_key = (0, -(parsed_time.hour * 3600 + parsed_time.minute * 60 + parsed_time.second))
+        except (TypeError, ValueError):
+            pass
+    return (
+        -date_ordinal,
         *time_key,
         str(item.get("id") or item.get("session_id") or "").casefold(),
     )
@@ -657,6 +791,12 @@ def _visible_attendance_rows(attendance_rows: list[dict]):
 
 def _count_leave_rows(attendance_rows: list[dict]):
     return sum(1 for row in attendance_rows if (row.get("status") or "").strip() == "Leave")
+
+
+def _count_unmarked_rows(attendance_rows: list[dict]):
+    return sum(
+        1 for row in attendance_rows if (row.get("status") or "").strip() in UNMARKED_ATTENDANCE_STATUSES
+    )
 
 
 def _get_student_map(student_ids: list[str]):

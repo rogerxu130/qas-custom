@@ -64,8 +64,8 @@ def teacher_portal_get_csrf_token():
 
 
 @frappe.whitelist()
-def teacher_portal_get_sessions(from_date=None, to_date=None):
-    return get_teacher_sessions_data(from_date=from_date, to_date=to_date)
+def teacher_portal_get_sessions(from_date=None, to_date=None, view=None):
+    return get_teacher_sessions_data(from_date=from_date, to_date=to_date, view=view)
 
 
 @frappe.whitelist()
