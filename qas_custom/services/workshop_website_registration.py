@@ -67,6 +67,10 @@ def create_registration(payload=None):
 		if existing:
 			return existing
 		raise
+	# Workshops have no appointment, but Frappe fills every empty Time field with
+	# the current time on insert; the admin portal would show it as a booking time.
+	frappe.db.set_value("Inquiry", doc.name, "current_appointment_time", None, update_modified=False)
+	doc.current_appointment_time = None
 
 	frappe.db.savepoint("workshop_registration")
 	try:
@@ -188,7 +192,7 @@ def plan_registration(payload, *, email):
 		"pricing_date": pricing_date,
 		"offerings": to_enroll,
 		"skipped_duplicates": duplicates,
-		"campus": offerings[to_enroll[0]].campus,
+		"campus": _single_campus([offerings[name] for name in to_enroll]),
 	}
 
 
@@ -278,6 +282,7 @@ def brisbane_date(value):
 # Writing: one savepoint, owned by create_registration
 
 def _complete(doc, plan, payload):
+	from qas_custom.modules.billing.commands import run_invoice_mutation_as_administrator
 	from qas_custom.modules.workshop.invoicing import invoice_workshop_enrollments
 	from qas_custom.services.workshops import activate_workshop_enrollment
 
@@ -296,27 +301,34 @@ def _complete(doc, plan, payload):
 	)
 
 	student = plan["student"] or _create_student(parent, plan["student_name"], plan["date_of_birth"])
-	enrollments = []
-	for offering in plan["offerings"]:
-		enrollment = frappe.get_doc({
-			"doctype": "Workshop Enrollment",
-			"workshop_offering": offering,
-			"student": student,
-			"parent": parent,
-			"status": "Planned",
-			"enrollment_date": plan["pricing_date"],
-		})
-		enrollment.insert(ignore_permissions=True)
-		activate_workshop_enrollment(enrollment)
-		enrollments.append(enrollment)
 
-	billed = invoice_workshop_enrollments(enrollments, pricing_source="website {0}".format(doc.name))
+	def enroll_and_invoice():
+		# The webhook runs as Guest. Activation, attendance and invoicing read
+		# Accounts, Items and Customers through ERPNext permission checks, so this
+		# block (and only this block, after the secret and every check passed)
+		# runs as Administrator, like the Direct Enrollment invoice mutations.
+		enrollments = []
+		for offering in plan["offerings"]:
+			enrollment = frappe.get_doc({
+				"doctype": "Workshop Enrollment",
+				"workshop_offering": offering,
+				"student": student,
+				"parent": parent,
+				"status": "Planned",
+				"enrollment_date": plan["pricing_date"],
+			})
+			enrollment.insert(ignore_permissions=True)
+			activate_workshop_enrollment(enrollment)
+			enrollments.append(enrollment)
+		billed = invoice_workshop_enrollments(enrollments, pricing_source="website {0}".format(doc.name))
+		return enrollments, billed
+
+	enrollments, billed = run_invoice_mutation_as_administrator(enroll_and_invoice)
 	invoice, pricing = billed["invoice"], billed["pricing"]
 
 	doc.reload()
 	doc.parent = parent
 	doc.student = student
-	doc.campus = plan["campus"]
 	doc.status = "Converted"
 	doc.review_reason = None
 	doc.converted_enrollment = _short_list([row.name for row in enrollments])
@@ -407,7 +419,20 @@ def _new_inquiry(payload, key, email, parent_name):
 	doc.submitted_class_session = ", ".join(_offering_ids(payload.get("offerings")))[:140]
 	doc.confirmation_status = doc.reminder_status = "Not Required"
 	doc.review_reason = "Processing website Workshop registration."
+	doc.campus = _single_campus(_offering_campus_rows(_offering_ids(payload.get("offerings"))))
 	return doc
+
+
+def _offering_campus_rows(offering_ids):
+	if not offering_ids:
+		return []
+	return frappe.get_all("Workshop Offering", filters={"name": ["in", offering_ids]}, fields=["name", "campus"])
+
+
+def _single_campus(rows):
+	"""The campus shared by every selected Offering, so admins can filter by campus."""
+	campuses = {row.get("campus") for row in rows}
+	return campuses.pop() if len(campuses) == 1 and None not in campuses else None
 
 
 def _existing_submission(key, email):

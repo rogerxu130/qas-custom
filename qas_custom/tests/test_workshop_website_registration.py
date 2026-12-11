@@ -244,7 +244,7 @@ class TestOrchestration(TestCase):
 
 	def _run(self, *, plan=None, complete=None, existing=None, token=None):
 		doc = self._doc()
-		db = SimpleNamespace(savepoint=Mock(), rollback=Mock())
+		db = SimpleNamespace(savepoint=Mock(), rollback=Mock(), set_value=Mock())
 		fake = SimpleNamespace(db=db, throw=frappe.throw, ValidationError=frappe.ValidationError,
 			DuplicateEntryError=frappe.DuplicateEntryError, UniqueValidationError=frappe.UniqueValidationError)
 		with patch(MODULE + ".frappe", fake), \
@@ -294,3 +294,20 @@ class TestOrchestration(TestCase):
 			"status": "enrolled", "duplicate": False, "inquiry": "INQ-1",
 			"workshop_enrollments": ["WEN-1"], "invoice": "ACC-SINV-1", "invoice_total": 340.0,
 		})
+
+
+class TestInquiryCampus(TestCase):
+	def test_campus_is_set_only_when_every_offering_shares_it(self):
+		single = registration._single_campus
+		self.assertEqual(single([{"campus": "UMG"}, {"campus": "UMG"}]), "UMG")
+		self.assertIsNone(single([{"campus": "UMG"}, {"campus": "Sunnybank"}]))
+		self.assertIsNone(single([{"campus": None}]))
+		self.assertIsNone(single([]))
+
+	def test_appointment_time_is_cleared_after_insert(self):
+		run = TestOrchestration("test_review_rolls_back_to_savepoint_and_records_reason")
+		outcome = run._run(plan=registration.ReviewRequired("Needs a person."))
+		outcome.db.set_value.assert_any_call(
+			"Inquiry", outcome.doc.name, "current_appointment_time", None, update_modified=False
+		)
+		self.assertIsNone(outcome.doc.current_appointment_time)

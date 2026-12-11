@@ -387,6 +387,56 @@ class TestWorkshopRegistrationSite(unittest.TestCase):
 		self._assert_review(result, 'A student "Lily Chen" born 2017-03-02 already exists in another family')
 		self.assertFalse(frappe.db.exists("User", new_email))
 
+	def _submit_as_guest(self, *args, **kwargs):
+		"""The website calls the webhook without a session, exactly like production."""
+		frappe.set_user("Guest")
+		try:
+			return self._submit(*args, **kwargs)
+		finally:
+			frappe.set_user("Administrator")
+
+	def test_guest_call_enrolls_one_early_bird_day(self):
+		email = f"guest-new-{self.tag}@example.com"
+		result = self._submit_as_guest(email, self.days[:1], student="Guest Child", dob="2016-05-05")
+		invoice = self._invoice(result)
+		self.assertEqual(flt(invoice.grand_total), 170)
+		self.assertEqual(self._adjustments(invoice), [-30])
+		inquiry = frappe.get_doc("Inquiry", result["inquiry"])
+		self.assertEqual(inquiry.status, "Converted")
+		self.assertFalse(inquiry.current_appointment_time)
+		self.assertEqual(inquiry.campus, self.campus)
+		self.assertEqual(frappe.session.user, "Administrator")
+
+	def test_guest_call_five_days_get_bundle(self):
+		email, _parent, _student = self._family()
+		invoice = self._invoice(self._submit_as_guest(email, self.days))
+		self.assertEqual(flt(invoice.grand_total), 800)
+		self.assertEqual(self._adjustments(invoice), [-200])
+
+	def test_guest_call_records_needs_review(self):
+		email = f"guest-review-{self.tag}@example.com"
+		result = self._submit_as_guest(email, self.days[:1] + ["WSO-DOES-NOT-EXIST"])
+		self._assert_review(result, "WSO-DOES-NOT-EXIST")
+		inquiry = frappe.get_doc("Inquiry", result["inquiry"])
+		self.assertFalse(inquiry.current_appointment_time)
+		self.assertEqual(inquiry.campus, self.campus)
+		self.assertFalse(frappe.db.exists("User", email))
+
+	def test_guest_call_with_wrong_secret_creates_nothing(self):
+		email = f"guest-secret-{self.tag}@example.com"
+		before = frappe.db.count("Inquiry")
+		with self.assertRaises(frappe.PermissionError):
+			self._submit_as_guest(email, self.days[:1], secret="wrong")
+		self.assertEqual(frappe.db.count("Inquiry"), before)
+
+	def test_guest_repeat_call_returns_first_result(self):
+		email = f"guest-repeat-{self.tag}@example.com"
+		key = f"qas-website:workshop:guest:{self.tag}"
+		first = self._submit_as_guest(email, self.days[:1], student="Guest Repeat", dob="2016-06-06", key=key)
+		second = self._submit_as_guest(email, self.days[:1], student="Guest Repeat", dob="2016-06-06", key=key)
+		self.assertTrue(second["duplicate"])
+		self.assertEqual(first["invoice"], second["invoice"])
+
 	def test_parent_note_is_kept_on_the_inquiry(self):
 		email, _parent, _student = self._family()
 		result = self._submit(email, self.days[:1], notes="Lily is allergic to peanuts.")
