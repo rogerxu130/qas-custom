@@ -4,7 +4,7 @@
  "autoname": "WSO-.YYYY.-.#####",
  "doctype": "DocType",
  "engine": "InnoDB",
- "field_order": ["title", "workshop_category", "participation_mode", "class_language", "campus", "status", "description", "minimum_age", "maximum_age", "standard_price", "capacity", "materials_or_preparation", "inclusions"],
+ "field_order": ["title", "workshop_category", "participation_mode", "class_language", "campus", "status", "description", "minimum_age", "maximum_age", "standard_price", "early_bird_price", "early_bird_deadline", "capacity", "materials_or_preparation", "inclusions"],
  "fields": [
   {"fieldname":"title","fieldtype":"Data","label":"Title","reqd":1,"in_list_view":1},
   {"fieldname":"workshop_category","fieldtype":"Select","label":"Category","options":"Holiday Camp\nGeneral Workshop","reqd":1,"in_list_view":1,"in_standard_filter":1},
@@ -16,6 +16,8 @@
   {"fieldname":"minimum_age","fieldtype":"Int","label":"Minimum Age"},
   {"fieldname":"maximum_age","fieldtype":"Int","label":"Maximum Age"},
   {"fieldname":"standard_price","fieldtype":"Currency","label":"Standard Package Price","reqd":1},
+  {"fieldname":"early_bird_price","fieldtype":"Currency","label":"Early Bird Price","description":"Optional. Leave blank when this Offering has no early bird price."},
+  {"fieldname":"early_bird_deadline","fieldtype":"Date","label":"Early Bird Ends On","description":"Inclusive, Australia/Brisbane business date."},
   {"fieldname":"capacity","fieldtype":"Int","label":"Package Capacity"},
   {"fieldname":"materials_or_preparation","fieldtype":"Text Editor","label":"Materials or Preparation"},
   {"fieldname":"inclusions","fieldtype":"Text Editor","label":"Inclusions"}

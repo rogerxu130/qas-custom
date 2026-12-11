@@ -26,6 +26,10 @@ from qas_custom.services.workshops import (
 	save_school_admin_workshop_offering_data,
 	update_school_admin_workshop_attendance_data,
 )
+from qas_custom.services.workshop_pricing_rules import (
+	get_school_admin_workshop_bundle_discounts_data,
+	save_school_admin_workshop_bundle_discount_data,
+)
 from qas_custom.services.invoice_discount_templates import (
 	get_school_admin_invoice_discount_templates_data,
 	save_school_admin_invoice_discount_template_data,
@@ -1582,6 +1586,16 @@ def school_admin_save_workshop_offering(workshop_offering=None, payload=None):
 @frappe.whitelist()
 def school_admin_duplicate_workshop_offering(workshop_offering=None):
 	return duplicate_school_admin_workshop_offering_data(workshop_offering=workshop_offering)
+
+
+@frappe.whitelist()
+def school_admin_get_workshop_bundle_discounts(include_inactive=1):
+	return get_school_admin_workshop_bundle_discounts_data(include_inactive=include_inactive)
+
+
+@frappe.whitelist(methods=["POST"])
+def school_admin_save_workshop_bundle_discount(bundle_discount=None, payload=None):
+	return save_school_admin_workshop_bundle_discount_data(bundle_discount=bundle_discount, payload=payload)
 
 
 @frappe.whitelist()

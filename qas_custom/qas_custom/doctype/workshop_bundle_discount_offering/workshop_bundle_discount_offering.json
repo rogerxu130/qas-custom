@@ -1,0 +1,19 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": ["workshop_offering"],
+ "fields": [
+  {"fieldname":"workshop_offering","fieldtype":"Link","label":"Workshop Offering","options":"Workshop Offering","reqd":1,"in_list_view":1}
+ ],
+ "istable": 1,
+ "links": [],
+ "module": "QAS Custom",
+ "name": "Workshop Bundle Discount Offering",
+ "permissions": [],
+ "sort_field":"modified",
+ "sort_order":"DESC",
+ "states":[]
+}

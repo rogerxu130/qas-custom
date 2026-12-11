@@ -15,7 +15,6 @@ from qas_custom.modules.billing.commands import (
 	run_invoice_mutation_as_administrator,
 	sync_invoice_student_summary,
 )
-from qas_custom.modules.billing.drafts import new_invoice_draft
 from qas_custom.modules.billing.payg_drafts import (
 	lock_payg_operations_for_invoices, validate_payg_bindings,
 	relink_consolidated_payg_operations, reject_payg_support_view_write,
@@ -23,8 +22,7 @@ from qas_custom.modules.billing.payg_drafts import (
 from qas_custom.modules.billing.invoice_settings import apply_invoice_payment_snapshot
 from qas_custom.modules.billing.store_credit import get_invoice_payable_amount
 from qas_custom.modules.common import has_field, set_if_field
-from qas_custom.modules.notifications.guard import disable_sales_invoice_auto_notifications
-from qas_custom.services.display_labels import get_student_display_code, get_student_parent_name
+from qas_custom.services.display_labels import get_student_parent_name
 from qas_custom.services.support_view import get_support_view_parent, get_support_view_teacher, reject_support_view_write
 
 
@@ -79,7 +77,8 @@ def save_school_admin_workshop_offering_data(workshop_offering=None, payload=Non
 	doc = frappe.get_doc("Workshop Offering", workshop_offering) if workshop_offering else frappe.new_doc("Workshop Offering")
 	for field in (
 		"title", "workshop_category", "participation_mode", "class_language", "campus", "description",
-		"minimum_age", "maximum_age", "standard_price", "capacity", "materials_or_preparation", "inclusions",
+		"minimum_age", "maximum_age", "standard_price", "early_bird_price", "early_bird_deadline", "capacity",
+		"materials_or_preparation", "inclusions",
 	):
 		if field in payload:
 			doc.set(field, payload.get(field))
@@ -105,7 +104,8 @@ def duplicate_school_admin_workshop_offering_data(workshop_offering=None):
 		copy = frappe.new_doc("Workshop Offering")
 		for field in (
 			"workshop_category", "participation_mode", "class_language", "campus", "description",
-			"minimum_age", "maximum_age", "standard_price", "capacity", "materials_or_preparation", "inclusions",
+			"minimum_age", "maximum_age", "standard_price", "early_bird_price", "early_bird_deadline", "capacity",
+			"materials_or_preparation", "inclusions",
 		):
 			copy.set(field, source.get(field))
 		copy.title = _("Copy of {0}").format(source.title)
@@ -154,6 +154,14 @@ def create_school_admin_workshop_enrollment_data(payload=None):
 def activate_school_admin_workshop_enrollment_data(workshop_enrollment=None):
 	_require_school_admin()
 	doc = _required_doc("Workshop Enrollment", workshop_enrollment)
+	created = activate_workshop_enrollment(doc)
+	frappe.db.commit()
+	return {"enrollment": _enrollment_payload(doc), "attendance_entries": created}
+
+
+def activate_workshop_enrollment(doc):
+	"""Set the Enrollment Active and create missing Workshop Attendance rows.
+	Idempotent and does not commit; callers own the transaction."""
 	if doc.status not in {"Planned", "Active"}:
 		frappe.throw(_("Only Planned or Active Workshop Enrollments can prepare Attendance."))
 	sessions = frappe.get_all("Workshop Session", filters={"workshop_offering": doc.workshop_offering, "status": ["!=", "Cancelled"]}, fields=["name"], order_by="session_date asc, start_time asc")
@@ -170,8 +178,7 @@ def activate_school_admin_workshop_enrollment_data(workshop_enrollment=None):
 			"workshop_enrollment": doc.name, "student": doc.student, "status": "Not Marked",
 		}).insert(ignore_permissions=True)
 		created += 1
-	frappe.db.commit()
-	return {"enrollment": _enrollment_payload(doc), "attendance_entries": created}
+	return created
 
 
 def cancel_school_admin_workshop_enrollment_data(workshop_enrollment=None):
@@ -198,6 +205,14 @@ def cancel_school_admin_workshop_enrollment_data(workshop_enrollment=None):
 
 
 def create_school_admin_workshop_invoice_data(workshop_enrollment=None):
+	"""Price and invoice this Enrollment together with the student's other Active,
+	not-yet-invoiced Workshop Enrollments through the shared pricing engine, so a
+	manual registration costs exactly what the website registration would."""
+	from qas_custom.modules.workshop.invoicing import (
+		invoice_workshop_enrollments,
+		uninvoiced_active_enrollments_for_student,
+	)
+
 	_require_school_admin()
 	enrollment = _required_doc("Workshop Enrollment", workshop_enrollment)
 	if enrollment.status != "Active":
@@ -205,47 +220,29 @@ def create_school_admin_workshop_invoice_data(workshop_enrollment=None):
 	existing = enrollment.invoice or frappe.db.get_value("Sales Invoice", {"source_doctype": "Workshop Enrollment", "source_document": enrollment.name, "docstatus": ["<", 2]}, "name")
 	if existing:
 		frappe.throw(_("This Workshop Enrollment already has an invoice: {0}.").format(existing))
-	offering = _required_doc("Workshop Offering", enrollment.workshop_offering)
 	customer = get_invoice_customer(enrollment.parent)
-	item_code = _workshop_invoice_item()
-	dates = frappe.get_all("Workshop Session", filters={"workshop_offering": offering.name, "status": ["!=", "Cancelled"]}, pluck="session_date", order_by="session_date asc")
-	date_label = ", ".join(str(value) for value in dates)
-	student_name = get_student_parent_name(enrollment.student) or enrollment.student
-	description = f"{offering.title}\n{student_name}\n{offering.campus}\n{date_label}"
-	disable_sales_invoice_auto_notifications()
 	invoice_name = _find_draft_workshop_invoice(parent=enrollment.parent, customer=customer)
-	created = not bool(invoice_name)
-	invoice = new_invoice_draft(customer=customer, parent=enrollment.parent, invoice_type="Workshop") if created else frappe.get_doc("Sales Invoice", invoice_name)
-	if created:
-		set_if_field(invoice, "source_doctype", "Workshop Enrollment")
-		set_if_field(invoice, "source_document", enrollment.name)
-		set_if_field(invoice, "primary_student", enrollment.student)
-		set_if_field(invoice, "billing_note", _("Draft Workshop invoice. Review and apply any manual discount before submitting."))
-	if _invoice_has_workshop_enrollment_item(invoice, enrollment.name):
-		enrollment.invoice = invoice.name
-		enrollment.invoice_status = "Draft"
-		enrollment.invoice_amount = invoice.grand_total
-		enrollment.save(ignore_permissions=True)
-		frappe.db.commit()
-		return {"enrollment": _enrollment_payload(enrollment), "invoice": invoice.name, "reused": True}
-	item = invoice.append("items", {"item_code": item_code, "item_name": offering.title, "description": description, "qty": 1, "rate": flt(enrollment.standard_price_snapshot)})
-	set_if_field(item, "qas_line_type", "Workshop")
-	set_if_field(item, "student", enrollment.student)
-	set_if_field(item, "student_display_name", student_name)
-	set_if_field(item, "student_code", get_student_display_code(enrollment.student) or enrollment.student)
-	set_if_field(item, "enrollment", enrollment.name)
-	sync_invoice_student_summary(invoice)
-	apply_invoice_payment_snapshot(invoice)
-	if created:
-		run_invoice_mutation_as_administrator(lambda: invoice.insert(ignore_permissions=True))
-	else:
-		run_invoice_mutation_as_administrator(lambda: invoice.save(ignore_permissions=True))
-	enrollment.invoice = invoice.name
-	enrollment.invoice_status = "Draft"
-	enrollment.invoice_amount = invoice.grand_total
-	enrollment.save(ignore_permissions=True)
+	if invoice_name:
+		invoice = frappe.get_doc("Sales Invoice", invoice_name)
+		if _invoice_has_workshop_enrollment_item(invoice, enrollment.name):
+			enrollment.invoice = invoice.name
+			enrollment.invoice_status = "Draft"
+			enrollment.invoice_amount = invoice.grand_total
+			enrollment.save(ignore_permissions=True)
+			frappe.db.commit()
+			return {"enrollment": _enrollment_payload(enrollment), "invoice": invoice.name, "reused": True,
+				"workshop_enrollments": [enrollment.name], "discount_total": 0}
+	batch = uninvoiced_active_enrollments_for_student(enrollment)
+	result = invoice_workshop_enrollments(batch, pricing_source=_("manual, {0}").format(frappe.session.user))
 	frappe.db.commit()
-	return {"enrollment": _enrollment_payload(enrollment), "invoice": invoice.name, "reused": not created}
+	enrollment.reload()
+	return {
+		"enrollment": _enrollment_payload(enrollment),
+		"invoice": result["invoice"].name,
+		"reused": not result["created"],
+		"workshop_enrollments": [row.name for row in batch],
+		"discount_total": result["pricing"]["discount_total"],
+	}
 
 
 def consolidate_school_admin_invoices_data(payload=None):
@@ -480,6 +477,12 @@ def _build_offering_detail(doc, include_drafts=True, audience="admin"):
 	sessions = frappe.get_all("Workshop Session", filters={"workshop_offering":doc.name}, fields=["name", "session_date", "start_time", "end_time", "teacher", "classroom", "campus", "workshop_session_index", "workshop_session_count", "status"], order_by="session_date asc, start_time asc")
 	enrollments = frappe.get_all("Workshop Enrollment", filters={"workshop_offering":doc.name}, fields=["name", "student", "parent", "status", "enrollment_date", "standard_price_snapshot", "adult_participant_name", "invoice", "invoice_status", "invoice_amount"], order_by="creation asc") if audience == "admin" else []
 	result = {field: doc.get(field) for field in ("name", "title", "workshop_category", "participation_mode", "class_language", "campus", "description", "minimum_age", "maximum_age", "standard_price", "capacity", "materials_or_preparation", "inclusions", "status")}
+	if audience == "admin":
+		from qas_custom.services.workshop_pricing_rules import active_bundles_for_offering
+
+		result["early_bird_price"] = flt(doc.get("early_bird_price")) or None
+		result["early_bird_deadline"] = str(doc.get("early_bird_deadline") or "") or None
+		result["bundles"] = active_bundles_for_offering(doc.name)
 	result["sessions"] = [_session_payload(row) for row in sessions]
 	result["enrollments"] = [_enrollment_payload(row) for row in enrollments]
 	result["content"] = _content_for_sessions([row.name for row in sessions], include_drafts=include_drafts, audience=audience)

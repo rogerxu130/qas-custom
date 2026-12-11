@@ -1,0 +1,30 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "WBD-.YYYY.-.#####",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": ["title", "status", "offerings", "minimum_count", "discount_type", "discount_value", "combine_with_early_bird", "invoice_description"],
+ "fields": [
+  {"fieldname":"title","fieldtype":"Data","label":"Title","reqd":1,"in_list_view":1},
+  {"fieldname":"status","fieldtype":"Select","label":"Status","options":"Active\nInactive","default":"Active","reqd":1,"in_list_view":1,"in_standard_filter":1},
+  {"fieldname":"offerings","fieldtype":"Table","label":"Offerings","options":"Workshop Bundle Discount Offering","reqd":1},
+  {"fieldname":"minimum_count","fieldtype":"Int","label":"Minimum Selected Offerings","description":"Leave blank to require every Offering in the bundle."},
+  {"fieldname":"discount_type","fieldtype":"Select","label":"Discount Type","options":"Percentage\nFixed Amount","default":"Percentage","reqd":1,"in_list_view":1},
+  {"fieldname":"discount_value","fieldtype":"Float","label":"Discount Value","reqd":1,"in_list_view":1},
+  {"fieldname":"combine_with_early_bird","fieldtype":"Check","label":"Combine With Early Bird","default":"0"},
+  {"fieldname":"invoice_description","fieldtype":"Data","label":"Parent-facing Invoice Description","reqd":1}
+ ],
+ "index_web_pages_for_search": 1,
+ "links": [],
+ "module": "QAS Custom",
+ "name": "Workshop Bundle Discount",
+ "permissions": [
+  {"role":"System Manager","read":1,"write":1,"create":1,"report":1,"export":1,"print":1},
+  {"role":"School Admin","read":1,"write":1,"create":1,"report":1,"export":1,"print":1}
+ ],
+ "sort_field":"modified",
+ "sort_order":"DESC",
+ "states":[],
+ "track_changes":1
+}

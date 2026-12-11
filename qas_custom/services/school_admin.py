@@ -7136,6 +7136,19 @@ def _apply_invoice_source_filter(filters, source):
 	if source == "PAYG Card":
 		filters["qas_invoice_type"] = source
 		return
+	if source == "Website Workshop":
+		# Draft invoices created by website Workshop registration, for review before Submit.
+		names = set(frappe.get_all(
+			"Inquiry",
+			filters={"inquiry_type": "Workshop Registration", "converted_invoice": ["is", "set"]},
+			pluck="converted_invoice",
+			limit_page_length=0,
+		))
+		existing = filters.get("name")
+		if existing and existing[0] == "in":
+			names &= set(existing[1])
+		filters["name"] = ["in", sorted(names) or ["__qas_no_matching_invoice__"]]
+		return
 	if source == "Inquiry" and _has_field("Sales Invoice", "source_inquiry"):
 		filters["source_inquiry"] = ["is", "set"]
 	elif source == "Enrollment" and _has_field("Sales Invoice", "enrollment"):

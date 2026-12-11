@@ -53,6 +53,7 @@
   "converted_trial_inquiry",
   "converted_enrollment",
   "converted_invoice",
+  "workshop_registration_result",
   "inactive_reason",
   "parked_at",
   "parked_last_activity_at",
@@ -65,7 +66,7 @@
    "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Inquiry Type",
-   "options": "Trial Lesson\nSchool Visit\nDirect Enrollment",
+   "options": "Trial Lesson\nSchool Visit\nDirect Enrollment\nWorkshop Registration",
    "reqd": 1
   },
   {
@@ -345,6 +346,14 @@
    "fieldname": "converted_invoice",
    "fieldtype": "Data",
    "label": "Converted Invoice"
+  },
+  {
+   "description": "Website Workshop registration outcome: enrollments, pricing breakdown, applied bundle and skipped duplicates.",
+   "fieldname": "workshop_registration_result",
+   "fieldtype": "Code",
+   "label": "Workshop Registration Result",
+   "options": "JSON",
+   "read_only": 1
   },
   {
    "fieldname": "inactive_reason",

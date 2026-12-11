@@ -22,6 +22,8 @@ DEFAULT_INQUIRY_NOTIFICATION_EMAIL = "rogerxu130@gmail.com"
 INQUIRY_NOTIFICATION_CONFIG_KEY = "qas_inquiry_notification_email"
 INQUIRY_ADMIN_EVENT_PREFIX = "inquiry_admin_new:"
 SCHOOL_ADMIN_PORTAL_URL = "https://portal.queenslandartschool.com/school-admin"
+# Website applications whose email reports the outcome recorded at submission time.
+APPLICATION_TYPES = {"Direct Enrollment", "Workshop Registration"}
 
 
 def queue_inquiry_admin_notification(inquiry_doc):
@@ -45,7 +47,7 @@ def queue_inquiry_admin_notification(inquiry_doc):
 			inquiry=inquiry,
 			**({"initial_status": _document_value(inquiry_doc, "status"),
 			    "initial_review_reason": _document_value(inquiry_doc, "review_reason")}
-			   if _document_value(inquiry_doc, "inquiry_type") == "Direct Enrollment" else {}),
+			   if _document_value(inquiry_doc, "inquiry_type") in APPLICATION_TYPES else {}),
 		)
 	except Exception:
 		try:
@@ -65,7 +67,7 @@ def send_inquiry_admin_notification_job(inquiry, initial_status=None, initial_re
 		return {"sent": False, "skipped": True, "duplicate": True}
 
 	doc = frappe.get_doc("Inquiry", inquiry)
-	if doc.inquiry_type == "Direct Enrollment" and initial_status in {"Planned", "Needs Review", "Converted"}:
+	if doc.inquiry_type in APPLICATION_TYPES and initial_status in {"Planned", "Needs Review", "Converted"}:
 		# Email describes the received application even if an operator has since handled it.
 		doc = frappe._dict(doc.as_dict())
 		doc.status = initial_status
@@ -145,6 +147,12 @@ def _notification_event_exists(event_key):
 
 
 def _inquiry_admin_subject(doc):
+	if _document_value(doc, "inquiry_type") == "Workshop Registration":
+		return _("New Workshop registration — {0} — {1} — {2}").format(
+			_document_value(doc, "status"),
+			_document_value(doc, "submitted_student_name") or _document_value(doc, "student") or "Student",
+			doc.name,
+		)
 	if _document_value(doc, "inquiry_type") == "Direct Enrollment":
 		return _("New enrollment application — {0} — {1} — {2}").format(
 			_document_value(doc, "status"),
@@ -176,6 +184,13 @@ def _inquiry_admin_message(doc):
 		(_("Appointment time"), _document_value(doc, "current_appointment_time")),
 		(_("Course Session"), _document_value(doc, "course_session") or _document_value(doc, "submitted_class_session")),
 	]
+	if _document_value(doc, "inquiry_type") == "Workshop Registration":
+		rows.extend([
+			(_("Selected Workshop Offerings"), _document_value(doc, "submitted_class_session")),
+			(_("Review reason"), _document_value(doc, "review_reason")),
+			(_("Workshop Enrollments"), _document_value(doc, "converted_enrollment")),
+			(_("Draft invoice"), _document_value(doc, "converted_invoice")),
+		])
 	if _document_value(doc, "inquiry_type") == "Direct Enrollment":
 		rows.extend([
 			(_("Requested start date"), _document_value(doc, "requested_start_date")),
@@ -192,7 +207,7 @@ def _inquiry_admin_message(doc):
 		for label, value in rows
 	)
 	portal_url = _school_admin_portal_url()
-	is_direct = _document_value(doc, "inquiry_type") == "Direct Enrollment"
+	is_direct = _document_value(doc, "inquiry_type") in APPLICATION_TYPES
 	is_enrolled = is_direct and bool(_document_value(doc, "converted_enrollment"))
 	if is_direct:
 		portal_url += "?" + urlencode({"tab": "inquiries", "origin": "notification", "record": doc.name})
