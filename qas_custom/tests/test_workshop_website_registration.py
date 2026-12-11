@@ -15,6 +15,8 @@ from qas_custom.services.workshop_website_registration import (
 	match_student,
 	overlap_reasons,
 	plan_registration,
+	submitted_age_note,
+	submitted_student_age,
 )
 
 
@@ -57,9 +59,7 @@ class FakeFrappe:
 		self.students = list(students)
 		self.enrollments = list(enrollments)
 		self.counts = counts or {}
-		self.existing_students = set()
-		self.db = SimpleNamespace(has_column=lambda *_: True, count=self._count,
-			exists=lambda doctype, name: name in self.existing_students, get_value=lambda *_: "PAR-OTHER")
+		self.db = SimpleNamespace(has_column=lambda *_: True, count=self._count)
 		self._dict = frappe._dict
 
 	def get_all(self, doctype, filters=None, fields=None, pluck=None, **_kwargs):
@@ -90,7 +90,7 @@ class FakeFrappe:
 def payload(**values):
 	base = {
 		"student_name": "Lily Chen",
-		"date_of_birth": "2017-03-02",
+		"student_age": "9",
 		"submitted_at": "2026-12-15T10:00:00+10:00",
 		"offerings": ["WSO-9", "WSO-10"],
 	}
@@ -151,41 +151,118 @@ class TestMatching(TestCase):
 	def _students(self, *rows):
 		return FakeFrappe(students=[frappe._dict(guardian="PAR-1", **row) for row in rows])
 
-	def test_student_matches_normalised_name_and_birth_date(self):
-		with patch(MODULE + ".frappe", self._students({"name": "STU-1", "student_name": "  lily   CHEN", "date_of_birth": "2017-03-02"})):
-			self.assertEqual(match_student("PAR-1", "Lily Chen", date(2017, 3, 2)), "STU-1")
+	def test_student_matches_normalised_name_whatever_the_birth_date(self):
+		fake = self._students(
+			{"name": "STU-1", "student_name": "  lily   CHEN", "date_of_birth": "2017-03-02"},
+			{"name": "STU-2", "student_name": "Max Chen", "date_of_birth": "2015-01-01"},
+		)
+		with patch(MODULE + ".frappe", fake):
+			self.assertEqual(match_student("PAR-1", "Lily Chen")["name"], "STU-1")
 
-	def test_new_child_name_in_existing_family_is_new(self):
-		with patch(MODULE + ".frappe", self._students({"name": "STU-1", "student_name": "Max Chen", "date_of_birth": "2015-01-01"})):
-			self.assertIsNone(match_student("PAR-1", "Lily Chen", date(2017, 3, 2)))
-
-	def test_same_name_different_birth_date_needs_review(self):
-		with patch(MODULE + ".frappe", self._students({"name": "STU-1", "student_name": "Lily Chen", "date_of_birth": "2017-03-02"})):
-			with self.assertRaises(ReviewRequired) as caught:
-				match_student("PAR-1", "Lily Chen", date(2017, 3, 12))
-		self.assertEqual(str(caught.exception),
-			'Student "Lily Chen" found but date of birth differs (system: 2017-03-02, form: 2017-03-12).')
-
-	def test_same_name_without_birth_date_needs_review(self):
+	def test_student_without_birth_date_still_matches(self):
 		with patch(MODULE + ".frappe", self._students({"name": "STU-1", "student_name": "Lily Chen", "date_of_birth": None})):
-			with self.assertRaisesRegex(ReviewRequired, "no date of birth in the system"):
-				match_student("PAR-1", "Lily Chen", date(2017, 3, 2))
+			self.assertEqual(match_student("PAR-1", "Lily Chen")["name"], "STU-1")
+
+	def test_new_child_in_existing_family_needs_review(self):
+		with patch(MODULE + ".frappe", self._students({"name": "STU-1", "student_name": "Max Chen", "date_of_birth": "2015-01-01"})):
+			with self.assertRaises(ReviewRequired) as caught:
+				match_student("PAR-1", "Lily Chen")
+		self.assertEqual(str(caught.exception),
+			'No existing student named "Lily Chen" in family PAR-1. New student — please create manually.')
+
+	def test_two_children_with_the_same_name_need_review(self):
+		fake = self._students(
+			{"name": "STU-1", "student_name": "Lily Chen", "date_of_birth": "2017-03-02"},
+			{"name": "STU-2", "student_name": "lily chen", "date_of_birth": None},
+		)
+		with patch(MODULE + ".frappe", fake):
+			with self.assertRaises(ReviewRequired) as caught:
+				match_student("PAR-1", "Lily Chen")
+		self.assertEqual(str(caught.exception), 'More than one student named "Lily Chen" in family PAR-1.')
+
+
+class TestSubmittedAge(TestCase):
+	TODAY = date(2026, 12, 15)
+
+	def test_student_age_accepts_numbers_and_digit_text(self):
+		for value in (8, "8", " 8 ", 8.0, 1, "25"):
+			self.assertEqual(submitted_student_age({"student_age": value}, self.TODAY)[0], int(float(str(value).strip())))
+
+	def test_student_age_wins_over_date_of_birth(self):
+		self.assertEqual(submitted_student_age({"student_age": "8", "date_of_birth": "2010-01-01"}, self.TODAY), (8, None))
+
+	def test_old_forms_send_date_of_birth(self):
+		self.assertEqual(submitted_student_age({"date_of_birth": "2017-03-02"}, self.TODAY), (None, date(2017, 3, 2)))
+
+	def test_missing_or_invalid_age_needs_review(self):
+		for values in ({}, {"student_age": ""}, {"student_age": "abc"}, {"student_age": "8.5"}, {"student_age": "-3"},
+				{"student_age": True}, {"student_age": "eight"}, {"date_of_birth": "not a date"},
+				{"date_of_birth": "2026-12-15"}, {"student_age": "x", "date_of_birth": "2017-03-02"}):
+			with self.subTest(values=values):
+				with self.assertRaises(ReviewRequired) as caught:
+					submitted_student_age(values, self.TODAY)
+				self.assertEqual(str(caught.exception), "Student age is missing or invalid.")
+
+	def test_age_outside_1_to_25_needs_review(self):
+		for value in ("0", 26, "99"):
+			with self.subTest(value=value):
+				with self.assertRaisesRegex(ReviewRequired, r"Student age \d+ is outside the accepted range 1–25\."):
+					submitted_student_age({"student_age": value}, self.TODAY)
+
+	def test_age_is_noted_on_the_inquiry(self):
+		self.assertEqual(submitted_age_note({"student_age": 8}), "Parent entered student age 8.")
+		self.assertEqual(submitted_age_note({"date_of_birth": "2017-03-02"}), "Parent entered date of birth 2017-03-02.")
+		self.assertEqual(submitted_age_note({"student_age": "8", "date_of_birth": "2017-03-02"}),
+			"Parent entered student age 8 and date of birth 2017-03-02.")
+		self.assertIsNone(submitted_age_note({}))
 
 
 class TestPlanning(TestCase):
+	NO_DOB = frappe._dict(name="STU-1", date_of_birth=None)
+
 	def _plan(self, fake=None, **values):
 		fake = fake or FakeFrappe()
 		with patch(MODULE + ".frappe", fake), \
-			patch(MODULE + ".match_family", return_value=values.pop("family", None)), \
-			patch(MODULE + ".match_student", return_value=values.pop("student", None)):
+			patch(MODULE + ".match_family", return_value=values.pop("family", "PAR-1")), \
+			patch(MODULE + ".match_student", return_value=values.pop("student", self.NO_DOB)):
 			return plan_registration(payload(**values), email="amy@example.com")
 
 	def test_valid_submission_plans_enrollments_and_brisbane_pricing_date(self):
 		plan = self._plan(submitted_at="2026-12-31T15:30:00Z")
 		self.assertEqual(plan["offerings"], ["WSO-9", "WSO-10"])
 		self.assertEqual(plan["pricing_date"], date(2027, 1, 1))
-		self.assertEqual(plan["date_of_birth"], date(2017, 3, 2))
+		self.assertEqual((plan["family"], plan["student"]), ("PAR-1", "STU-1"))
+		self.assertEqual((plan["student_age"], plan["date_of_birth"]), (9, None))
 		self.assertEqual(plan["campus"], "UMG")
+
+	def test_old_payload_with_date_of_birth_still_plans(self):
+		plan = self._plan(student_age=None, date_of_birth="2017-03-02", offerings=["WSO-14"])
+		self.assertEqual(plan["offerings"], ["WSO-14"])
+		self.assertEqual((plan["student_age"], plan["date_of_birth"]), (None, date(2017, 3, 2)))
+
+	def test_new_family_needs_review(self):
+		with self.assertRaises(ReviewRequired) as caught:
+			self._plan(family=None)
+		self.assertEqual(str(caught.exception), "No existing family for amy@example.com. New family — please create manually.")
+
+	def test_system_birth_date_decides_age(self):
+		too_young = frappe._dict(name="STU-1", date_of_birth="2019-06-01")
+		with self.assertRaisesRegex(ReviewRequired, r"^Age 7 is below minimum 9 for 5-Day Oil Painting Program \(Mon 11 – Fri 15 Jan 2027\)\.$"):
+			self._plan(student=too_young, student_age="12", offerings=["WSO-14"])
+		old_enough = frappe._dict(name="STU-1", date_of_birth="2016-01-01")
+		self.assertEqual(self._plan(student=old_enough, student_age="6", offerings=["WSO-14"])["offerings"], ["WSO-14"])
+
+	def test_typed_age_decides_when_system_has_no_birth_date(self):
+		with self.assertRaisesRegex(ReviewRequired, r"^Age 7 is below minimum 9 for 5-Day Oil Painting Program"):
+			self._plan(student_age="7", offerings=["WSO-14"])
+		with self.assertRaisesRegex(ReviewRequired, r"^Age 7 is below minimum 9"):
+			self._plan(student_age=None, date_of_birth="2019-06-01", offerings=["WSO-14"])
+		with self.assertRaisesRegex(ReviewRequired, r"^Age 19 is above maximum 18 for Anime Ita Bag"):
+			self._plan(student_age=19, offerings=["WSO-9"])
+
+	def test_student_age_wins_over_date_of_birth_in_the_payload(self):
+		with self.assertRaisesRegex(ReviewRequired, r"^Age 6 is below minimum 9"):
+			self._plan(student_age="6", date_of_birth="2010-01-01", offerings=["WSO-14"])
 
 	def test_unknown_and_closed_offerings_are_named(self):
 		offerings = dict(OFFERINGS, **{"WSO-10": offering("WSO-10", "Clay Charms & Pet Keychains", status="Closed")})
@@ -194,10 +271,6 @@ class TestPlanning(TestCase):
 		message = str(caught.exception)
 		self.assertIn('Workshop Offering "WSO-404" was not found.', message)
 		self.assertIn("Clay Charms & Pet Keychains (Tue 12 Jan 2027) is Closed, not Open.", message)
-
-	def test_too_young_for_oil_painting(self):
-		with self.assertRaisesRegex(ReviewRequired, r"Age 7 is below minimum 9 for 5-Day Oil Painting Program \(Mon 11 – Fri 15 Jan 2027\)"):
-			self._plan(date_of_birth="2019-06-01", offerings=["WSO-14"])
 
 	def test_anime_day_and_oil_painting_overlap(self):
 		with self.assertRaisesRegex(ReviewRequired, "overlap on Mon 11 Jan 2027"):
@@ -209,26 +282,22 @@ class TestPlanning(TestCase):
 
 	def test_partial_duplicate_skips_the_booked_offering(self):
 		fake = FakeFrappe(enrollments=[{"student": "STU-1", "workshop_offering": "WSO-9"}])
-		plan = self._plan(fake, family="PAR-1", student="STU-1")
+		plan = self._plan(fake)
 		self.assertEqual(plan["offerings"], ["WSO-10"])
 		self.assertEqual(plan["skipped_duplicates"], ["WSO-9"])
 
 	def test_all_duplicates_need_review(self):
 		fake = FakeFrappe(enrollments=[{"student": "STU-1", "workshop_offering": name} for name in ("WSO-9", "WSO-10")])
 		with self.assertRaisesRegex(ReviewRequired, "already registered for every selected Workshop"):
-			self._plan(fake, family="PAR-1", student="STU-1")
-
-	def test_same_named_child_in_another_family_needs_review(self):
-		fake = FakeFrappe()
-		fake.existing_students.add("Lily Chen-2017-03-02")
-		with self.assertRaisesRegex(ReviewRequired, r'A student "Lily Chen" born 2017-03-02 already exists in another family \(Lily Chen-2017-03-02, PAR-OTHER\)'):
 			self._plan(fake)
 
-	def test_missing_offerings_or_birth_date_need_review(self):
+	def test_missing_offerings_or_age_need_review(self):
 		with self.assertRaisesRegex(ReviewRequired, "No Workshop was selected"):
 			self._plan(offerings=[])
-		with self.assertRaisesRegex(ReviewRequired, "date of birth is missing"):
-			self._plan(date_of_birth="")
+		with self.assertRaisesRegex(ReviewRequired, "Student age is missing or invalid"):
+			self._plan(student_age="")
+		with self.assertRaisesRegex(ReviewRequired, r"Student age 30 is outside the accepted range 1–25"):
+			self._plan(student_age="30")
 		with self.assertRaisesRegex(ReviewRequired, "submitted_at is missing"):
 			self._plan(submitted_at="")
 
@@ -311,3 +380,16 @@ class TestInquiryCampus(TestCase):
 			"Inquiry", outcome.doc.name, "current_appointment_time", None, update_modified=False
 		)
 		self.assertIsNone(outcome.doc.current_appointment_time)
+
+
+class TestNoNewRecords(TestCase):
+	def test_complete_refuses_without_an_existing_family_and_student(self):
+		for family, student in ((None, None), ("PAR-1", None)):
+			with self.subTest(family=family, student=student):
+				with patch(MODULE + ".frappe.throw", side_effect=frappe.ValidationError), \
+						self.assertRaises(frappe.ValidationError):
+					registration._complete(frappe._dict(name="INQ-1"), {"family": family, "student": student, "offerings": ["WSO-9"]}, {})
+
+	def test_student_and_parent_creation_paths_are_gone(self):
+		self.assertFalse(hasattr(registration, "_create_student"))
+		self.assertFalse(hasattr(registration, "_assert_student_name_available"))

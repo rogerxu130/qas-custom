@@ -112,25 +112,40 @@ class TestWorkshopRegistrationSite(unittest.TestCase):
 
 		email = f"family-{self.tag}-{frappe.generate_hash(length=4)}@example.com"
 		parent = _resolve_parent({"email": email, "parent_name": "Amy Chen", "phone": "0400000000"}, "Workshop Registration")
-		student = None
-		if child:
-			student = frappe.get_doc({
-				"doctype": "Student", "student_name": child, "guardian": parent, "date_of_birth": dob, "status": "Active",
-			}).insert(ignore_permissions=True).name
+		student = self._child(parent, child, dob) if child else None
 		return email, parent, student
 
-	def _submit(self, email, offerings, *, student="Lily Chen", dob="2017-03-02", submitted_at="2026-12-15T10:00:00+10:00",
+	def _child(self, parent, name, dob=None):
+		return frappe.get_doc({
+			"doctype": "Student", "student_name": name, "guardian": parent, "date_of_birth": dob, "status": "Active",
+		}).insert(ignore_permissions=True).name
+
+	def _submit(self, email, offerings, *, student="Lily Chen", age=9, dob=None, submitted_at="2026-12-15T10:00:00+10:00",
 			key=None, secret=SECRET, notes=None):
+		"""New forms send ``student_age``; pass ``age=None, dob=...`` for an old form."""
 		from qas_custom.services.workshop_website_registration import create_registration
 
 		self.seq += 1
 		payload = {
 			"external_submission_id": key or f"qas-website:workshop:test:{self.tag}:{self.seq}",
 			"parent_name": "Amy Chen", "email": email, "phone": "0400000000",
-			"student_name": student, "date_of_birth": dob, "offerings": offerings,
+			"student_name": student, "offerings": offerings,
 			"submitted_at": submitted_at, "notes": notes, "webhook_token": secret,
 		}
+		if age is not None:
+			payload["student_age"] = age
+		if dob is not None:
+			payload["date_of_birth"] = dob
 		return create_registration(payload)
+
+	def _notes(self, inquiry):
+		return frappe.get_all("Inquiry Note", filters={"inquiry": inquiry}, pluck="note")
+
+	def _assert_nothing_enrolled(self, result, parent=None):
+		self.assertEqual(frappe.db.count("Workshop Enrollment", {"workshop_offering": ["in", self.days + [self.oil]]}), 0)
+		self.assertFalse(frappe.db.get_value("Inquiry", result["inquiry"], "converted_invoice"))
+		if parent:
+			self.assertFalse(frappe.db.exists("Sales Invoice", {"docstatus": 0, "customer": frappe.db.get_value("Parent", parent, "customer")}))
 
 	# Assertions
 
@@ -209,35 +224,60 @@ class TestWorkshopRegistrationSite(unittest.TestCase):
 		self.assertEqual(flt(invoice.grand_total), 800)
 		self.assertEqual(frappe.db.count("Workshop Attendance", {"workshop_enrollment": result["workshop_enrollments"][0]}), 5)
 
-	def test_06_new_email_creates_family_customer_and_student(self):
+	def test_06_new_family_needs_review_and_creates_no_records(self):
 		email = f"new-{self.tag}@example.com"
-		result = self._submit(email, self.days[:1], student="Noah Smith", dob="2016-05-05")
-		invoice = self._invoice(result)
+		students = frappe.db.count("Student")
+		parents = frappe.db.count("Parent")
+		customers = frappe.db.count("Customer")
+		result = self._submit(email, self.days[:1], student="Noah Smith", age=10)
+		self._assert_review(result, f"No existing family for {email}. New family — please create manually.")
+		self.assertFalse(frappe.db.exists("User", email))
+		self.assertEqual((frappe.db.count("Student"), frappe.db.count("Parent"), frappe.db.count("Customer")),
+			(students, parents, customers))
+		self._assert_nothing_enrolled(result)
+		self.assertIn("Parent entered student age 10.", self._notes(result["inquiry"]))
 
-		inquiry = frappe.get_doc("Inquiry", result["inquiry"])
-		parent = frappe.get_doc("Parent", inquiry.parent)
-		self.assertEqual(parent.linked_user, email)
-		self.assertTrue(parent.customer)
-		self.assertEqual(invoice.customer, parent.customer)
-		student = frappe.get_doc("Student", inquiry.student)
-		self.assertEqual((student.guardian, str(student.date_of_birth)), (parent.name, "2016-05-05"))
-		self.assertFalse(frappe.db.get_value("User", email, "last_login"))
-
-	def test_07_existing_family_new_child_creates_student_in_family(self):
-		email, parent, student = self._family()
-		result = self._submit(email, self.days[:1], student="Max Chen", dob="2014-08-08")
-		self._invoice(result)
-		new_student = frappe.db.get_value("Inquiry", result["inquiry"], "student")
-		self.assertNotEqual(new_student, student)
-		self.assertEqual(frappe.db.get_value("Student", new_student, "guardian"), parent)
-
-	def test_08_same_name_different_birth_date_needs_review_without_records(self):
+	def test_07_existing_family_new_child_needs_review_and_creates_no_student(self):
 		email, parent, _student = self._family()
-		students_before = frappe.db.count("Student", {"guardian": parent})
-		result = self._submit(email, self.days[:1], dob="2017-03-12")
-		self._assert_review(result, 'Student "Lily Chen" found but date of birth differs (system: 2017-03-02, form: 2017-03-12)')
-		self.assertEqual(frappe.db.count("Student", {"guardian": parent}), students_before)
-		self.assertEqual(frappe.db.count("Workshop Enrollment", {"parent": parent}), 0)
+		result = self._submit(email, self.days[:1], student="Max Chen", age=12)
+		self._assert_review(result, f'No existing student named "Max Chen" in family {parent}. New student — please create manually.')
+		self.assertEqual(frappe.db.count("Student", {"guardian": parent}), 1)
+		self._assert_nothing_enrolled(result, parent)
+
+	def test_08_old_form_with_date_of_birth_still_enrolls(self):
+		email, parent, student = self._family()
+		result = self._submit(email, self.days[:1], age=None, dob="2017-03-02")
+		self.assertEqual(flt(self._invoice(result).grand_total), 170)
+		inquiry = frappe.get_doc("Inquiry", result["inquiry"])
+		self.assertEqual((inquiry.student, str(inquiry.submitted_student_dob)), (student, "2017-03-02"))
+		self.assertIn("Parent entered date of birth 2017-03-02.", self._notes(result["inquiry"]))
+
+	def test_08b_new_form_with_age_enrolls_and_records_the_age(self):
+		email, parent, student = self._family()
+		result = self._submit(email, self.days[:1], age="9")
+		invoice = self._invoice(result)
+		self.assertEqual((flt(invoice.grand_total), invoice.docstatus), (170, 0))
+		inquiry = frappe.get_doc("Inquiry", result["inquiry"])
+		self.assertEqual((inquiry.status, inquiry.parent, inquiry.student), ("Converted", parent, student))
+		self.assertFalse(inquiry.submitted_student_dob)
+		self.assertIn("Parent entered student age 9.", self._notes(result["inquiry"]))
+		self.assertEqual(json.loads(inquiry.raw_webhook_payload)["student_age"], "9")
+
+	def test_08c_two_children_with_the_same_name_need_review(self):
+		email, parent, _student = self._family()
+		self._child(parent, "Lily Chen", "2019-09-09")
+		result = self._submit(email, self.days[:1])
+		self._assert_review(result, f'More than one student named "Lily Chen" in family {parent}.')
+		self._assert_nothing_enrolled(result, parent)
+
+	def test_08d_missing_invalid_or_out_of_range_age_needs_review(self):
+		email, parent, _student = self._family()
+		for age, reason in ((None, "Student age is missing or invalid."), ("eight", "Student age is missing or invalid."),
+				("0", "Student age 0 is outside the accepted range 1–25."), (30, "Student age 30 is outside the accepted range 1–25.")):
+			with self.subTest(age=age):
+				result = self._submit(email, self.days[:1], age=age)
+				self._assert_review(result, reason)
+				self._assert_nothing_enrolled(result, parent)
 
 	def test_09_email_matching_two_families_needs_review(self):
 		email, parent, _student = self._family()
@@ -248,10 +288,18 @@ class TestWorkshopRegistrationSite(unittest.TestCase):
 		self._assert_review(result, "Email matches 2 families")
 		self.assertEqual(frappe.db.count("Workshop Enrollment", {"parent": ["in", [parent, other_parent]]}), 0)
 
-	def test_10_seven_year_old_cannot_take_oil_painting(self):
+	def test_10_system_birth_date_decides_age_over_typed_age(self):
 		email, parent, _student = self._family(child="Ella Chen", dob="2019-06-01")
-		result = self._submit(email, [self.oil], student="Ella Chen", dob="2019-06-01")
+		result = self._submit(email, [self.oil], student="Ella Chen", age=12)
 		self._assert_review(result, "Age 7 is below minimum 9 for 5-Day Oil Painting Program")
+		self._assert_nothing_enrolled(result, parent)
+
+	def test_10b_typed_age_decides_when_system_has_no_birth_date(self):
+		email, parent, _student = self._family(child=f"Ella {self.tag}", dob=None)
+		young = self._submit(email, [self.oil], student=f"Ella {self.tag}", age=7)
+		self._assert_review(young, "Age 7 is below minimum 9 for 5-Day Oil Painting Program")
+		self._assert_nothing_enrolled(young, parent)
+		self.assertEqual(flt(self._invoice(self._submit(email, [self.oil], student=f"Ella {self.tag}", age=10)).grand_total), 800)
 
 	def test_11_repeated_submission_returns_first_result(self):
 		email, parent, _student = self._family()
@@ -287,18 +335,16 @@ class TestWorkshopRegistrationSite(unittest.TestCase):
 		self._assert_review(self._submit(email, self.days[:1]), "is Closed, not Open")
 		frappe.db.set_value("Workshop Offering", self.oil, "capacity", 1)
 		other_email, _other_parent, _ = self._family(child="Kai Lee", dob="2015-02-02")
-		self._invoice(self._submit(other_email, [self.oil], student="Kai Lee", dob="2015-02-02"))
+		self._invoice(self._submit(other_email, [self.oil], student="Kai Lee"))
 		self._assert_review(self._submit(email, [self.oil]), "is full (capacity 1)")
 
 	def test_15_failure_while_invoicing_rolls_back_every_record(self):
-		email = f"rollback-{self.tag}@example.com"
+		email, parent, _student = self._family()
 		with patch("qas_custom.services.workshops._workshop_invoice_item",
 				side_effect=frappe.ValidationError("Workshop invoice item is not configured.")):
-			result = self._submit(email, self.days[:2], student="Zoe Brown", dob="2016-01-01")
+			result = self._submit(email, self.days[:2])
 		self._assert_review(result, "Automatic registration failed: Workshop invoice item is not configured.")
-		self.assertFalse(frappe.db.exists("User", email))
-		self.assertFalse(frappe.db.exists("Student", {"student_name": "Zoe Brown"}))
-		self.assertEqual(frappe.db.count("Workshop Enrollment", {"workshop_offering": ["in", self.days[:2]]}), 0)
+		self._assert_nothing_enrolled(result, parent)
 
 	def test_16_unknown_offering_id_is_named(self):
 		email, _parent, _student = self._family()
@@ -351,7 +397,7 @@ class TestWorkshopRegistrationSite(unittest.TestCase):
 		self.bundle.discount_value = 30
 		self.bundle.save(ignore_permissions=True)
 		second_email, _parent, _student = self._family(child="Mia Wong", dob="2016-04-04")
-		second = self._invoice(self._submit(second_email, self.days, student="Mia Wong", dob="2016-04-04"))
+		second = self._invoice(self._submit(second_email, self.days, student="Mia Wong", age=None, dob="2016-04-04"))
 
 		self.assertEqual(flt(second.grand_total), 700)
 		first.reload()
@@ -361,8 +407,9 @@ class TestWorkshopRegistrationSite(unittest.TestCase):
 
 	def test_second_child_submission_reuses_family_workshop_draft(self):
 		email, parent, _student = self._family()
+		self._child(parent, "Max Chen", "2014-08-08")
 		first = self._submit(email, self.days[:1])
-		second = self._submit(email, self.days[:1], student="Max Chen", dob="2014-08-08")
+		second = self._submit(email, self.days[:1], student="Max Chen", age=12)
 		self.assertEqual(first["invoice"], second["invoice"])
 		invoice = self._invoice(second)
 		self.assertEqual(flt(invoice.grand_total), 340)
@@ -380,13 +427,6 @@ class TestWorkshopRegistrationSite(unittest.TestCase):
 		self.assertEqual(self._adjustments(invoice), [-200, -50])
 		self.assertEqual(flt(invoice.grand_total), 750)
 
-	def test_same_named_child_in_another_family_needs_review(self):
-		_email, _parent, _student = self._family()
-		new_email = f"other-{self.tag}@example.com"
-		result = self._submit(new_email, self.days[:1])
-		self._assert_review(result, 'A student "Lily Chen" born 2017-03-02 already exists in another family')
-		self.assertFalse(frappe.db.exists("User", new_email))
-
 	def _submit_as_guest(self, *args, **kwargs):
 		"""The website calls the webhook without a session, exactly like production."""
 		frappe.set_user("Guest")
@@ -396,8 +436,8 @@ class TestWorkshopRegistrationSite(unittest.TestCase):
 			frappe.set_user("Administrator")
 
 	def test_guest_call_enrolls_one_early_bird_day(self):
-		email = f"guest-new-{self.tag}@example.com"
-		result = self._submit_as_guest(email, self.days[:1], student="Guest Child", dob="2016-05-05")
+		email, _parent, _student = self._family()
+		result = self._submit_as_guest(email, self.days[:1])
 		invoice = self._invoice(result)
 		self.assertEqual(flt(invoice.grand_total), 170)
 		self.assertEqual(self._adjustments(invoice), [-30])
@@ -413,14 +453,19 @@ class TestWorkshopRegistrationSite(unittest.TestCase):
 		self.assertEqual(flt(invoice.grand_total), 800)
 		self.assertEqual(self._adjustments(invoice), [-200])
 
+	def test_guest_call_from_new_family_needs_review(self):
+		email = f"guest-new-{self.tag}@example.com"
+		result = self._submit_as_guest(email, self.days[:1])
+		self._assert_review(result, "No existing family")
+		self.assertFalse(frappe.db.exists("User", email))
+
 	def test_guest_call_records_needs_review(self):
-		email = f"guest-review-{self.tag}@example.com"
+		email, _parent, _student = self._family()
 		result = self._submit_as_guest(email, self.days[:1] + ["WSO-DOES-NOT-EXIST"])
 		self._assert_review(result, "WSO-DOES-NOT-EXIST")
 		inquiry = frappe.get_doc("Inquiry", result["inquiry"])
 		self.assertFalse(inquiry.current_appointment_time)
 		self.assertEqual(inquiry.campus, self.campus)
-		self.assertFalse(frappe.db.exists("User", email))
 
 	def test_guest_call_with_wrong_secret_creates_nothing(self):
 		email = f"guest-secret-{self.tag}@example.com"
@@ -430,12 +475,13 @@ class TestWorkshopRegistrationSite(unittest.TestCase):
 		self.assertEqual(frappe.db.count("Inquiry"), before)
 
 	def test_guest_repeat_call_returns_first_result(self):
-		email = f"guest-repeat-{self.tag}@example.com"
+		email, parent, _student = self._family()
 		key = f"qas-website:workshop:guest:{self.tag}"
-		first = self._submit_as_guest(email, self.days[:1], student="Guest Repeat", dob="2016-06-06", key=key)
-		second = self._submit_as_guest(email, self.days[:1], student="Guest Repeat", dob="2016-06-06", key=key)
+		first = self._submit_as_guest(email, self.days[:1], key=key)
+		second = self._submit_as_guest(email, self.days[:1], key=key)
 		self.assertTrue(second["duplicate"])
 		self.assertEqual(first["invoice"], second["invoice"])
+		self.assertEqual(frappe.db.count("Workshop Enrollment", {"parent": parent}), 1)
 
 	def test_parent_note_is_kept_on_the_inquiry(self):
 		email, _parent, _student = self._family()

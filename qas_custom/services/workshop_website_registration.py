@@ -1,12 +1,15 @@
 """Website Workshop registration: Offering IDs in, Workshop Enrollments and a Draft invoice out.
 
-The website sends parent, child and the selected Workshop Offering IDs. It never
-sends prices. This module only registers; the Workshop pricing engine prices.
+The website sends parent, child (name and age) and the selected Workshop Offering
+IDs. It never sends prices. This module only registers; the Workshop pricing
+engine prices.
 
 Every submission becomes one ``Workshop Registration`` Inquiry (the audit
-record). Anything that is not certain sends the Inquiry to Needs Review and
-creates no family, student, enrollment or invoice. A complete registration is
-created in one savepoint: a failure part-way rolls all of it back.
+record). Only a family found by email with exactly one student of that name is
+enrolled automatically; this module never creates a Parent, Customer or
+Student. Anything else, or anything not certain, sends the Inquiry to Needs
+Review with no enrollment or invoice. A complete registration is created in one
+savepoint: a failure part-way rolls all of it back.
 """
 
 from __future__ import annotations
@@ -25,9 +28,11 @@ from qas_custom.services import inquiry as inquiries
 INQUIRY_TYPE = "Workshop Registration"
 SOURCE = "Website Workshop Form"
 BRISBANE = ZoneInfo("Australia/Brisbane")
+MIN_STUDENT_AGE, MAX_STUDENT_AGE = 1, 25
+INVALID_AGE = "Student age is missing or invalid."
 PAYLOAD_FIELDS = (
-	"external_submission_id", "parent_name", "email", "phone", "student_name", "date_of_birth",
-	"offerings", "notes", "submitted_at", "source_url", "form_id", "form_answers",
+	"external_submission_id", "parent_name", "email", "phone", "student_name", "student_age",
+	"date_of_birth", "offerings", "notes", "submitted_at", "source_url", "form_id", "form_answers",
 )
 
 
@@ -116,14 +121,10 @@ def plan_registration(payload, *, email):
 	student_name = re.sub(r"\s+", " ", str(payload.get("student_name") or "")).strip()
 	if not student_name:
 		raise ReviewRequired("Student name is missing.")
-	dob = _parse_date(payload.get("date_of_birth"))
-	if not dob:
-		raise ReviewRequired("Student date of birth is missing or is not a valid YYYY-MM-DD date.")
 	pricing_date = brisbane_date(payload.get("submitted_at"))
 	if not pricing_date:
 		raise ReviewRequired("submitted_at is missing or is not a valid ISO date and time.")
-	if dob >= pricing_date:
-		raise ReviewRequired("Student date of birth {0} is not before the submission date.".format(dob))
+	submitted_age, submitted_dob = submitted_student_age(payload, pricing_date)
 
 	offering_ids = _offering_ids(payload.get("offerings"))
 	if not offering_ids:
@@ -131,9 +132,13 @@ def plan_registration(payload, *, email):
 	offerings, sessions = _load_offerings(offering_ids)
 
 	family = match_family(email)
-	student = match_student(family, student_name, dob) if family else None
-	if not student:
-		_assert_student_name_available(student_name, dob)
+	if not family:
+		raise ReviewRequired("No existing family for {0}. New family — please create manually.".format(email))
+	student_row = match_student(family, student_name)
+	student = student_row["name"]
+	# The family's record wins over what the parent typed: an age typed months
+	# ago, or rounded, must not decide eligibility when a birth date is on file.
+	age_dob = getdate(student_row.get("date_of_birth")) if student_row.get("date_of_birth") else submitted_dob
 
 	reasons = []
 	for offering_id in offering_ids:
@@ -148,7 +153,7 @@ def plan_registration(payload, *, email):
 		if not sessions.get(offering_id):
 			reasons.append("{0} has no scheduled Session.".format(label))
 			continue
-		age = age_on(dob, sessions[offering_id][0].session_date)
+		age = age_on(age_dob, sessions[offering_id][0].session_date) if age_dob else submitted_age
 		minimum, maximum = cint(offering.minimum_age), cint(offering.maximum_age)
 		if minimum and age < minimum:
 			reasons.append("Age {0} is below minimum {1} for {2}.".format(age, minimum, label))
@@ -157,14 +162,12 @@ def plan_registration(payload, *, email):
 	if reasons:
 		raise ReviewRequired(" ".join(reasons))
 
-	duplicates = []
-	if student:
-		booked = set(frappe.get_all(
-			"Workshop Enrollment",
-			filters={"student": student, "workshop_offering": ["in", offering_ids], "status": ["in", ["Planned", "Active"]]},
-			pluck="workshop_offering",
-		))
-		duplicates = [name for name in offering_ids if name in booked]
+	booked = set(frappe.get_all(
+		"Workshop Enrollment",
+		filters={"student": student, "workshop_offering": ["in", offering_ids], "status": ["in", ["Planned", "Active"]]},
+		pluck="workshop_offering",
+	))
+	duplicates = [name for name in offering_ids if name in booked]
 	to_enroll = [name for name in offering_ids if name not in duplicates]
 	if not to_enroll:
 		raise ReviewRequired(
@@ -188,7 +191,8 @@ def plan_registration(payload, *, email):
 		"family": family,
 		"student": student,
 		"student_name": student_name,
-		"date_of_birth": dob,
+		"student_age": submitted_age,
+		"date_of_birth": submitted_dob,
 		"pricing_date": pricing_date,
 		"offerings": to_enroll,
 		"skipped_duplicates": duplicates,
@@ -212,34 +216,55 @@ def match_family(email):
 	return next(iter(families), None)
 
 
-def match_student(family, student_name, dob):
+def match_student(family, student_name):
+	"""The one Student in this family with this (normalised) name, as a row with
+	``name`` and ``date_of_birth``. A new or ambiguous child needs a person."""
 	wanted = inquiries._normalize_student_identity_name(student_name)
 	rows = frappe.get_all(
 		"Student", filters={"guardian": family}, fields=["name", "student_name", "date_of_birth"], limit_page_length=0
 	)
 	same_name = [row for row in rows if inquiries._normalize_student_identity_name(row.student_name) == wanted]
+	if len(same_name) == 1:
+		return same_name[0]
 	if not same_name:
-		return None
-	exact = [row for row in same_name if row.date_of_birth and getdate(row.date_of_birth) == dob]
-	if len(exact) == 1:
-		return exact[0].name
-	if len(exact) > 1:
-		raise ReviewRequired('More than one student named "{0}" with date of birth {1} in family {2}.'.format(student_name, dob, family))
-	recorded = ", ".join(str(getdate(row.date_of_birth)) if row.date_of_birth else "none" for row in same_name)
-	if not any(row.date_of_birth for row in same_name):
-		raise ReviewRequired('Student "{0}" found but has no date of birth in the system (form: {1}).'.format(student_name, dob))
-	raise ReviewRequired('Student "{0}" found but date of birth differs (system: {1}, form: {2}).'.format(student_name, recorded, dob))
-
-
-def _assert_student_name_available(student_name, dob):
-	"""Student IDs are "{student_name}-{date_of_birth}" site-wide, so a same-named
-	child born the same day in another family would collide on insert."""
-	existing = "{0}-{1}".format(student_name, dob)
-	if frappe.db.exists("Student", existing):
-		guardian = frappe.db.get_value("Student", existing, "guardian")
 		raise ReviewRequired(
-			'A student "{0}" born {1} already exists in another family ({2}, {3}).'.format(student_name, dob, existing, guardian)
+			'No existing student named "{0}" in family {1}. New student — please create manually.'.format(student_name, family)
 		)
+	raise ReviewRequired('More than one student named "{0}" in family {1}.'.format(student_name, family))
+
+
+def submitted_student_age(payload, pricing_date=None):
+	"""(age, date_of_birth) as the parent submitted them; exactly one is set.
+
+	``student_age`` (whole years, 1–25, digits as text allowed) is the current
+	field. ``date_of_birth`` (YYYY-MM-DD) is still accepted from older forms and
+	is only recorded when ``student_age`` is also sent.
+	"""
+	raw_age = payload.get("student_age")
+	if raw_age is not None and str(raw_age).strip() != "":
+		age = _parse_age(raw_age)
+		if age is None:
+			raise ReviewRequired(INVALID_AGE)
+		if not MIN_STUDENT_AGE <= age <= MAX_STUDENT_AGE:
+			raise ReviewRequired("Student age {0} is outside the accepted range {1}–{2}.".format(
+				age, MIN_STUDENT_AGE, MAX_STUDENT_AGE
+			))
+		return age, None
+	dob = _parse_date(payload.get("date_of_birth"))
+	if dob and (not pricing_date or dob < pricing_date):
+		return None, dob
+	raise ReviewRequired(INVALID_AGE)
+
+
+def _parse_age(value):
+	if isinstance(value, bool):
+		return None
+	if isinstance(value, int):
+		return value
+	if isinstance(value, float):
+		return int(value) if value.is_integer() else None
+	text = str(value).strip()
+	return int(text) if re.fullmatch(r"\d{1,3}", text) else None
 
 
 def age_on(dob, on_date):
@@ -286,21 +311,14 @@ def _complete(doc, plan, payload):
 	from qas_custom.modules.workshop.invoicing import invoice_workshop_enrollments
 	from qas_custom.services.workshops import activate_workshop_enrollment
 
-	parent = plan["family"]
-	if not parent:
-		parent = inquiries._resolve_parent(
-			{"email": doc.contact_email, "parent_name": doc.contact_name, "phone": doc.contact_phone},
-			INQUIRY_TYPE,
-		)
-		if not parent:
-			frappe.throw("Could not create the Parent / Family for this email.")
-	else:
-		frappe.db.sql("SELECT name FROM `tabParent` WHERE name=%s FOR UPDATE", (parent,))
+	parent, student = plan["family"], plan["student"]
+	if not parent or not student:
+		# plan_registration sends new families and new children to review.
+		frappe.throw("Website registration only enrolls an existing family and student.")
+	frappe.db.sql("SELECT name FROM `tabParent` WHERE name=%s FOR UPDATE", (parent,))
 	frappe.db.sql(
 		"SELECT name FROM `tabWorkshop Offering` WHERE name IN %s FOR UPDATE", (tuple(plan["offerings"]),)
 	)
-
-	student = plan["student"] or _create_student(parent, plan["student_name"], plan["date_of_birth"])
 
 	def enroll_and_invoice():
 		# The webhook runs as Guest. Activation, attendance and invoicing read
@@ -347,20 +365,6 @@ def _complete(doc, plan, payload):
 	_add_notes(doc, plan, payload, invoice)
 
 
-def _create_student(parent, student_name, dob):
-	student = frappe.new_doc("Student")
-	student.student_name = student_name
-	student.guardian = parent
-	student.date_of_birth = dob
-	student.status = "Inactive"
-	student.flags.ignore_permissions = True
-	try:
-		student.insert()
-	except frappe.DuplicateEntryError:
-		raise ReviewRequired('A student "{0}" born {1} already exists in another family.'.format(student_name, dob))
-	return student.name
-
-
 def _add_notes(doc, plan, payload, invoice):
 	from qas_custom.modules.inquiry.notes import add_system_note
 
@@ -370,9 +374,7 @@ def _add_notes(doc, plan, payload, invoice):
 	if plan["skipped_duplicates"]:
 		summary += " Already registered, skipped: {0}.".format(", ".join(plan["skipped_duplicates"]))
 	add_system_note(doc, summary, source_doctype="Sales Invoice", source_document=invoice.name)
-	notes = str(payload.get("notes") or "").strip()
-	if notes:
-		add_system_note(doc, "Parent note: {0}".format(notes[:2000]))
+	_add_parent_notes(doc, payload)
 
 
 def _mark_review(doc, reason, result=None):
@@ -383,11 +385,36 @@ def _mark_review(doc, reason, result=None):
 		dict(result or {}, status="needs_review", review_reason=doc.review_reason), ensure_ascii=False, default=str
 	)
 	doc.save(ignore_permissions=True)
-	notes = str(_raw(doc).get("notes") or "").strip()
-	if notes:
-		from qas_custom.modules.inquiry.notes import add_system_note
+	_add_parent_notes(doc, _raw(doc))
 
+
+def _add_parent_notes(doc, payload):
+	"""What the parent typed that has no field on the Inquiry: the child's age and the note."""
+	age_note = submitted_age_note(payload)
+	notes = str(payload.get("notes") or "").strip()
+	if not age_note and not notes:
+		return
+	from qas_custom.modules.inquiry.notes import add_system_note
+
+	if age_note:
+		add_system_note(doc, age_note)
+	if notes:
 		add_system_note(doc, "Parent note: {0}".format(notes[:2000]))
+
+
+def submitted_age_note(payload):
+	age = _text(payload.get("student_age"))
+	dob = _text(payload.get("date_of_birth"))
+	parts = []
+	if age:
+		parts.append("student age {0}".format(age[:20]))
+	if dob:
+		parts.append("date of birth {0}".format(dob[:20]))
+	return "Parent entered {0}.".format(" and ".join(parts)) if parts else None
+
+
+def _text(value):
+	return "" if value is None else str(value).strip()
 
 
 # Helpers
