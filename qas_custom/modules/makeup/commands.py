@@ -6,7 +6,11 @@ import frappe
 from qas_custom.services.session_schedule import session_timeslot
 from frappe.utils import add_days, cint, get_time, getdate, now_datetime, today
 
-from qas_custom.modules.makeup.eligibility import sessions_with_regular_or_trial_students, validate_parent_session_roster
+from qas_custom.modules.makeup.eligibility import (
+	reject_leave_for_makeup_booking,
+	sessions_with_regular_or_trial_students,
+	validate_parent_session_roster,
+)
 from qas_custom.modules.course_schedule.queries import get_teacher_name_map, get_weekly_timeslot_map
 from qas_custom.modules.attendance.commands import update_attendance_status
 from qas_custom.modules.notifications.commands import enqueue_session_staff_notification
@@ -990,11 +994,12 @@ def _get_leave_session(
 	attendance_row = frappe.db.get_value(
 		ATTENDANCE_DOCTYPE,
 		attendance_filters,
-		["name", "status"],
+		["name", "status", "enrollment_type", "source_doctype", "makeup_voucher"],
 		as_dict=True,
 	)
 	if not attendance_row:
 		frappe.throw("This student is not listed in the selected class session.", frappe.PermissionError)
+	reject_leave_for_makeup_booking(attendance_row)
 
 	if attendance_row.status not in allowed_statuses:
 		frappe.throw("This class session is not available for leave.")
@@ -1070,6 +1075,7 @@ def _mark_leave_attendance(doc, attendance_entry=None):
 	row = frappe.get_doc(ATTENDANCE_DOCTYPE, attendance_entry)
 	if row.get("status") == "Leave":
 		return row.name
+	reject_leave_for_makeup_booking(row)
 
 	result = update_attendance_status(
 		course_session=row.course_session,

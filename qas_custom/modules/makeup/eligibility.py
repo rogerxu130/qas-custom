@@ -13,6 +13,26 @@ def has_regular_or_trial_student(rows):
     )
 
 
+def is_makeup_booking_row(row):
+    """A seat taken with a Makeup Voucher: cancel the booking, never convert it to leave."""
+    def value(key):
+        return row.get(key) if hasattr(row, "get") else getattr(row, key, None)
+
+    return bool(
+        value("source_doctype") == "Makeup Voucher"
+        or value("makeup_voucher")
+        or value("enrollment_type") == "Makeup"
+    )
+
+
+def reject_leave_for_makeup_booking(row):
+    if is_makeup_booking_row(row):
+        frappe.throw(
+            "This is a makeup booking, so leave cannot be requested for it. "
+            "Cancel the makeup booking instead to return the original voucher."
+        )
+
+
 def sessions_with_regular_or_trial_students(session_ids):
     if not session_ids:
         return set()

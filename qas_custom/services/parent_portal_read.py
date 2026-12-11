@@ -5,6 +5,7 @@ from datetime import datetime
 from qas_custom.services.term_lifecycle import open_enrollment_or_filters
 import frappe
 from qas_custom.services.session_schedule import session_timeslot
+from qas_custom.modules.makeup.eligibility import is_makeup_booking_row
 from frappe.utils import getdate, get_time, now_datetime, today
 
 from qas_custom.modules.billing.invoice_gst import invoice_gst_context
@@ -76,7 +77,7 @@ def get_parent_schedule_data(student=None):
     attendance_rows = frappe.get_all(
         "Class Attendance Entry",
         filters={"student": ["in", student_names], "status": ["!=", "Cancelled"]},
-        fields=["course_session", "student", "enrollment_type", "status", "source_doctype", "source_document"],
+        fields=["course_session", "student", "enrollment_type", "status", "source_doctype", "source_document", "makeup_voucher"],
     )
 
     if not attendance_rows:
@@ -140,6 +141,7 @@ def get_parent_schedule_data(student=None):
                     "attendance_status": attendance_by_session_student.get(
                         (session_row["name"], student_name)
                     ),
+                    "is_makeup_booking": is_makeup_booking_row(attendance_row),
                 }
             )
 
