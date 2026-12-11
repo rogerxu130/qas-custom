@@ -7693,6 +7693,30 @@ def _clear_deleted_invoice_enrollment_snapshot(doc, action="deleted"):
 			else:
 				message = _("Draft invoice {0} was deleted by School Admin.")
 			_add_comment("Enrollment", enrollment, message.format(doc.name))
+	if action == "deleted":
+		_clear_deleted_invoice_workshop_enrollment_links(doc)
+
+
+def _clear_deleted_invoice_workshop_enrollment_links(doc):
+	# One Workshop draft can hold several enrollments; only the first is the
+	# invoice source, so find them by their own link, not by source_document.
+	if not _doctype_available("Workshop Enrollment") or not _has_field("Workshop Enrollment", "invoice"):
+		return []
+	names = frappe.get_all(
+		"Workshop Enrollment",
+		filters={"invoice": doc.name},
+		pluck="name",
+		limit_page_length=0,
+	)
+	message = _("Draft invoice {0} was deleted by School Admin; workshop enrollment invoice link was cleared.")
+	for name in names:
+		updates = {}
+		for fieldname, value in {"invoice": None, "invoice_status": None, "invoice_amount": 0}.items():
+			if _has_field("Workshop Enrollment", fieldname):
+				updates[fieldname] = value
+		frappe.db.set_value("Workshop Enrollment", name, updates, update_modified=True)
+		_add_comment("Workshop Enrollment", name, message.format(doc.name))
+	return names
 
 
 def _reopen_unpaid_invoice_safety_check(doc):
