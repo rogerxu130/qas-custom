@@ -12,6 +12,10 @@ from qas_custom.modules.course_schedule.queries import get_teacher_name_map
 from frappe.utils import add_days, cint, getdate, today
 
 INACTIVE = {"Cancelled", "Leave"}
+BOOKING_CONFIGURATION_FIELDS = (
+    "concentrated_makeup_enabled", "concentrated_makeup_capacity", "weekly_timeslot",
+    "session_date", "start_time", "end_time", "status",
+)
 
 
 def lock_booking(student, voucher_id, session_id):
@@ -36,6 +40,8 @@ def validate_configuration(session):
         session.concentrated_makeup_enabled = 0
     if not cint(session.get("concentrated_makeup_enabled")):
         return
+    if before and not any(session.has_value_changed(field) for field in BOOKING_CONFIGURATION_FIELDS):
+        return  # Unrelated edits (e.g. the teacher) must work after the session starts.
     slot = frappe.get_doc("Weekly Timeslot", session.weekly_timeslot)
     course = frappe.get_doc("Course", slot.course)
     if not cint(course.get("is_makeup_course")) or not course.get("accepted_makeup_course"):

@@ -158,6 +158,51 @@ class TestConcentratedMakeup(TestCase):
         with patch.object(service.frappe, 'get_doc', side_effect=[frappe._dict(course='Makeup'), course]), patch.object(service, 'session_is_future', return_value=True), patch.object(service, 'classroom_capacity', return_value=10), patch.object(service, 'active_rows', return_value=[]):
             service.validate_configuration(session)
 
+    def started_session(self, **changes):
+        from frappe.model.document import Document
+        before = dict(name='CS', weekly_timeslot='WTS', session_date='2026-12-13', start_time='9:00:00', end_time='10:30:00',
+                      status='Scheduled', concentrated_makeup_enabled=1, concentrated_makeup_capacity=20, teacher_override=None)
+        session = frappe._dict({**before, **changes})
+        session.get_doc_before_save = lambda: frappe._dict(before)
+        session.has_value_changed = lambda field: Document.has_value_changed(session, field)
+        session.is_new = lambda: False
+        return session
+
+    def validate_started_session(self, session):
+        course = frappe._dict(is_makeup_course=1, accepted_makeup_course=[frappe._dict(course='Art')])
+        fake = SimpleNamespace(get_doc=Mock(side_effect=[frappe._dict(course='Makeup'), course]), throw=Mock(side_effect=ValueError))
+        with patch.object(service, 'frappe', fake), patch.object(service, 'session_is_future', return_value=False):
+            service.validate_configuration(session)
+
+    def test_teacher_can_change_after_makeup_session_starts(self):
+        session = self.started_session(teacher_override='Jayson')
+        self.validate_started_session(session)
+        self.assertEqual(session.concentrated_makeup_enabled, 1)
+
+    def test_started_session_still_rejects_booking_configuration_changes(self):
+        for changes in [dict(concentrated_makeup_capacity=30), dict(session_date='2026-12-12'), dict(start_time='8:00:00')]:
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                self.validate_started_session(self.started_session(**changes))
+
+    def test_school_admin_can_change_teacher_unless_cancelled(self):
+        from qas_custom.services import school_admin
+        for status, allowed in [('Scheduled', True), ('Completed', True), ('Cancelled', False)]:
+            doc = Mock()
+            doc.get.side_effect = {'status': status}.get
+            fake = SimpleNamespace(get_doc=Mock(return_value=doc), throw=Mock(side_effect=ValueError), db=SimpleNamespace(commit=Mock()))
+            with self.subTest(status=status), patch.multiple(
+                school_admin, frappe=fake, _=lambda text: text, _require_school_admin=Mock(), _assert_active_teacher=Mock(),
+                _set_if_field=Mock(), _add_comment=Mock(), get_school_admin_course_session_data=Mock(return_value={}),
+            ):
+                if allowed:
+                    school_admin.update_school_admin_course_session_teacher_data('CS', 'Jayson')
+                    school_admin._set_if_field.assert_called_once_with(doc, 'teacher_override', 'Jayson')
+                    doc.save.assert_called_once()
+                else:
+                    with self.assertRaises(ValueError):
+                        school_admin.update_school_admin_course_session_teacher_data('CS', 'Jayson')
+                    doc.save.assert_not_called()
+
     def test_concentrated_booking_allows_empty_roster_with_concentrated_guards(self):
         from qas_custom.services import parent_portal_read as parents, support_view
         from qas_custom.modules.makeup import commands

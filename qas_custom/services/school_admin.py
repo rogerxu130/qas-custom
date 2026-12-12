@@ -4473,8 +4473,8 @@ def update_school_admin_course_session_teacher_data(course_session=None, teacher
 	if not course_session:
 		frappe.throw(_("Course session is required."))
 	doc = frappe.get_doc("Course Sessions", course_session)
-	if doc.get("status") != "Scheduled":
-		frappe.throw(_("Only scheduled course sessions can have their teacher changed."))
+	if doc.get("status") == "Cancelled":
+		frappe.throw(_("Cancelled course sessions cannot have their teacher changed."))
 	if cint(reset_override):
 		teacher = None
 	else:
