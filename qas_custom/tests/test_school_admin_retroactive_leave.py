@@ -8,7 +8,7 @@ from qas_custom.services.school_admin import _build_school_admin_leave_session_o
 
 
 class TestSchoolAdminRetroactiveLeave(TestCase):
-	def test_options_only_include_eligible_current_active_term_rows(self):
+	def test_options_only_include_eligible_active_term_rows(self):
 		attendance_rows = [
 			self._attendance("ATT-PAST", "CS-PAST", "Absent"),
 			self._attendance("ATT-FUTURE", "CS-FUTURE", "To be started"),
@@ -38,22 +38,64 @@ class TestSchoolAdminRetroactiveLeave(TestCase):
 		self.assertTrue(rows[0]["is_past"])
 		self.assertFalse(rows[1]["is_past"])
 
-	def test_inactive_term_is_excluded(self):
-		rows = _build_school_admin_leave_session_options(
-			attendance_rows=[self._attendance("ATT-PAST", "CS-PAST", "Absent")],
+	def _options(self, term_status, enrollment_status="Active", attendance_status="Absent"):
+		return _build_school_admin_leave_session_options(
+			attendance_rows=[
+				self._attendance("ATT-1", "CS-1", attendance_status),
+				self._attendance("ATT-2", "CS-2", attendance_status),
+			],
 			enrollment_rows=[{
 				"name": "ENR-001", "student": "STU-001", "term": "TERM-OLD",
-				"weekly_timeslot": "WT-001", "enrollment_type": "Full-Term", "status": "Active",
+				"weekly_timeslot": "WT-001", "enrollment_type": "Full-Term", "status": enrollment_status,
 			}],
 			term_rows=[{
 				"name": "TERM-OLD", "term_name": "Term 2 2026", "start_date": "2026-04-01",
-				"end_date": "2026-06-30", "status": "Completed",
+				"end_date": "2026-06-30", "status": term_status,
 			}],
-			session_rows=[self._session("CS-PAST", "2026-06-15")],
+			session_rows=[self._session("CS-1", "2026-06-10"), self._session("CS-2", "2026-06-17")],
 			timeslot_map={"WT-001": self._timeslot()},
 			current_datetime=datetime(2026, 7, 15, 12, 0),
 		)
-		self.assertEqual(rows, [])
+
+	def test_previous_terms_are_included_latest_class_first(self):
+		for term_status in ("Completed", "Archived"):
+			for enrollment_status in ("Active", "Completed"):
+				with self.subTest(term=term_status, enrollment=enrollment_status):
+					rows = self._options(term_status, enrollment_status)
+					self.assertEqual([row["session_id"] for row in rows], ["CS-2", "CS-1"])
+					self.assertTrue(all(row["term_closed"] and row["is_past"] for row in rows))
+					self.assertEqual(rows[0]["term_label"], "Term 2 2026")
+
+	def test_ineligible_terms_enrollments_and_attendance_stay_excluded(self):
+		for kwargs in (
+			{"term_status": "Upcoming"},
+			{"term_status": "Active", "enrollment_status": "Completed"},
+			{"term_status": "Archived", "enrollment_status": "Cancelled"},
+			{"term_status": "Archived", "enrollment_status": "Inactive"},
+			{"term_status": "Archived", "attendance_status": "Present"},
+			{"term_status": "Archived", "attendance_status": "Leave"},
+		):
+			with self.subTest(**kwargs):
+				self.assertEqual(self._options(**kwargs), [])
+
+	def test_current_term_is_listed_before_previous_terms(self):
+		old = {**self._attendance("ATT-OLD", "CS-OLD", "Absent"), "source_document": "ENR-OLD"}
+		enrollment = {"student": "STU-001", "weekly_timeslot": "WT-001", "enrollment_type": "Full-Term", "status": "Active"}
+		rows = _build_school_admin_leave_session_options(
+			attendance_rows=[old, self._attendance("ATT-NEW", "CS-NEW", "Absent")],
+			enrollment_rows=[
+				{**enrollment, "name": "ENR-OLD", "term": "TERM-OLD"},
+				{**enrollment, "name": "ENR-001", "term": "TERM-NEW"},
+			],
+			term_rows=[
+				{"name": "TERM-OLD", "start_date": "2026-04-01", "end_date": "2026-06-30", "status": "Archived"},
+				{"name": "TERM-NEW", "start_date": "2026-07-01", "end_date": "2026-09-30", "status": "Active"},
+			],
+			session_rows=[self._session("CS-OLD", "2026-06-17"), self._session("CS-NEW", "2026-07-08")],
+			timeslot_map={"WT-001": self._timeslot()},
+			current_datetime=datetime(2026, 7, 15, 12, 0),
+		)
+		self.assertEqual([row["session_id"] for row in rows], ["CS-NEW", "CS-OLD"])
 
 	def test_admin_policy_accepts_exact_absent_past_attendance(self):
 		fake_frappe = self._fake_frappe("Absent")

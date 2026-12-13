@@ -170,6 +170,7 @@ BULK_INVOICE_SUBMIT_LATEST_KEY = "qas:school_admin:bulk_invoice_submit:latest"
 NON_ATTENDING_ATTENDANCE_STATUSES = {"Cancelled", "Leave"}
 TRIAL_CONFIRMATION_STATUSES = {"Pending", "Text Message Sent", "Customer Confirmed"}
 SCHOOL_ADMIN_LEAVE_ATTENDANCE_STATUSES = ("To be started", "Absent")
+SCHOOL_ADMIN_LEAVE_CLOSED_TERM_STATUSES = ("Completed", "Archived")
 TRANSFER_CANCELLABLE_ATTENDANCE_STATUSES = {"To be started", "Scheduled"}
 TRANSFER_RETAINED_ATTENDANCE_STATUSES = {"Present", "Absent", "Late", "Leave"}
 PARENT_EDIT_FIELDS = ["parent_name", "mobile_number", "phone", "email", "email_id", "address", "status", "mass_email_unsubscribed", "customer"]
@@ -4969,7 +4970,7 @@ def submit_school_admin_leave_request_data(parent=None, student=None, course_ses
     _assert_student_in_family(student, students)
     eligible_sessions = _get_school_admin_leave_sessions(student, course_session=course_session)
     if not eligible_sessions:
-        frappe.throw(_("This class session is not eligible for School Admin leave in the current active term."))
+        frappe.throw(_("This class session is not eligible for School Admin leave."))
     selected_session = eligible_sessions[0]
     result = submit_parent_leave_request_core(
         parent=parent_doc,
@@ -5565,12 +5566,18 @@ def _build_school_admin_leave_session_options(
         if attendance.get("source_doctype") != "Enrollment" or attendance.get("enrollment_type") == "Makeup":
             continue
         enrollment = enrollment_map.get(attendance.get("source_document"))
-        if not enrollment or enrollment.get("status") != "Active" or enrollment.get("enrollment_type") != "Full-Term":
+        if not enrollment or enrollment.get("enrollment_type") != "Full-Term":
             continue
         if enrollment.get("student") and attendance.get("student") != enrollment.get("student"):
             continue
         term = term_map.get(enrollment.get("term"))
-        if not term or term.get("status") != "Active" or not term.get("start_date") or not term.get("end_date"):
+        if not term or not term.get("start_date") or not term.get("end_date"):
+            continue
+        # Admins may correct previous terms, whose enrollments can already be completed.
+        term_closed = term.get("status") in SCHOOL_ADMIN_LEAVE_CLOSED_TERM_STATUSES
+        if not term_closed and term.get("status") != "Active":
+            continue
+        if enrollment.get("status") != "Active" and not (term_closed and enrollment.get("status") == "Completed"):
             continue
         session = session_map.get(attendance.get("course_session"))
         if not session or session.get("status") == "Cancelled" or not session.get("session_date"):
@@ -5601,11 +5608,15 @@ def _build_school_admin_leave_session_options(
             "attendance_status": attendance.get("status"),
             "term": term.get("name"),
             "term_label": term.get("term_name") or term.get("name"),
+            "term_closed": term_closed,
             "is_past": session_start <= current_datetime,
             "_session_start": session_start,
         }
 
-    sessions = sorted(options_by_session.values(), key=lambda row: row.get("_session_start"))
+    # Current term first in date order, then previous terms with the latest class first.
+    ordered = sorted(options_by_session.values(), key=lambda row: row.get("_session_start"))
+    sessions = [row for row in ordered if not row["term_closed"]]
+    sessions += [row for row in reversed(ordered) if row["term_closed"]]
     for row in sessions:
         row.pop("_session_start", None)
     return sessions
