@@ -3,10 +3,9 @@
 Nothing here expires or deletes media by age. Objects are removed from IDrive only after an
 administrator has deleted the underlying File.
 
-Site config ``class_media_mode``:
-    off      no files are moved; media already in IDrive stays readable (default)
-    copy     copy eligible files to IDrive and leave Frappe untouched
-    free     also empty the Frappe copy of verified files
+Moving starts once both access keys are in site config. Everything else is a constant in code.
+The optional site config ``class_media_mode`` is only for emergencies:
+    off      stop moving files; media already in IDrive stays readable
     restore  bring every moved file back to Frappe
 """
 from __future__ import annotations
@@ -26,7 +25,9 @@ from qas_custom.services import term_media
 from qas_custom.services.term_media_files import hash_file
 
 OBJECT = storage.OBJECT
-MODES = {"off", "copy", "free", "restore"}
+# Posts created before this site-time date stay in Frappe for good.
+START_DATE = "2027-01-01"
+RETAIN_DAYS = 30
 BUDGET_SECONDS = 2400
 MAX_ATTEMPTS = 5
 PAGE = 200
@@ -34,29 +35,27 @@ PAGE = 200
 ARM_HOURS = 1
 
 
-def settings():
-    mode = str(frappe.conf.get("class_media_mode") or "off").strip().lower()
-    if mode not in MODES:
-        mode = "off"
-    terms = frappe.conf.get("class_media_terms") or []
-    if isinstance(terms, str):
-        terms = terms.split(",")
-    days = frappe.conf.get("class_media_retain_days")
-    return frappe._dict(mode=mode, terms=[str(term).strip() for term in terms if str(term).strip()],
-                        retain_days=max(1, cint(days)) if days is not None else 30)
+def current_mode():
+    """Return ``on``, ``off`` or ``restore``. Any unknown override stops moving files."""
+    if any(not frappe.conf.get(key) for key in storage.KEYS):
+        return "off"
+    override = frappe.conf.get("class_media_mode")
+    if override is None or override == "":
+        return "on"
+    return "restore" if str(override).strip().lower() == "restore" else "off"
 
 
 def enqueue_run():
     if not frappe.db.table_exists(OBJECT):
         return
-    if settings().mode == "off" and not frappe.db.exists(OBJECT, {"status": "Deleting"}):
+    if current_mode() == "off" and not frappe.db.exists(OBJECT, {"status": "Deleting"}):
         return
     frappe.enqueue("qas_custom.services.class_media_offload.run", queue="long", timeout=BUDGET_SECONDS + 900,
                    job_id="class_media_offload", deduplicate=True)
 
 
 def run(budget=BUDGET_SECONDS):
-    options = settings()
+    mode = current_mode()
     deadline = time.monotonic() + budget
     try:
         storage.client()
@@ -64,21 +63,16 @@ def run(budget=BUDGET_SECONDS):
         frappe.log_error(title="Class media storage is not ready", message=str(exc))
         return {}
     result = {"deleted": _each(_rows({"status": "Deleting"}), _delete_one, deadline)}
-    if options.mode == "restore":
+    if mode == "restore":
         result["restored"] = _each(_rows({"status": "Offloaded"}), _restore_one, deadline)
-    elif options.mode in {"copy", "free"}:
+    elif mode == "on":
         # Release first: it frees space and works only on files copied by an earlier run.
-        if options.mode == "free":
-            result["cleared"] = _each(_rows({"status": "Offloaded", "local_cleared": 0}), _clear_one, deadline)
-            result["released"] = _each(_rows(_in_scope({"status": "Copied"}, options)), _release_one, deadline)
-        retry = _in_scope({"status": ["in", ["Copying", "Failed"]], "attempts": ["<", MAX_ATTEMPTS]}, options)
+        result["cleared"] = _each(_rows({"status": "Offloaded", "local_cleared": 0}), _clear_one, deadline)
+        result["released"] = _each(_rows({"status": "Copied"}), _release_one, deadline)
+        retry = {"status": ["in", ["Copying", "Failed"]], "attempts": ["<", MAX_ATTEMPTS]}
         result["copied"] = _each(_rows(retry), _retry_one, deadline)
-        result["copied"] += _each(_candidates(options), _copy_new, deadline)
+        result["copied"] += _each(_candidates(), _copy_new, deadline)
     return result
-
-
-def _in_scope(filters, options):
-    return {**filters, "term": ["in", options.terms]} if options.terms else filters
 
 
 def _rows(filters):
@@ -101,13 +95,13 @@ def _each(items, action, deadline):
     return done
 
 
-def _candidates(options):
-    """Yield published, untracked private media older than the retention period, oldest first."""
+def _candidates():
+    """Yield published, untracked private media uploaded since START_DATE and past the retention period, oldest first."""
     sources = (
         ("photo", "`tabSession Photo Post`", "JOIN `tabSession Photo Item` i ON i.parent = p.name AND i.parenttype = 'Session Photo Post' AND i.parentfield = 'photos'", "i.name", "i.idx", "i.image"),
         ("video", "`tabSession Video Post`", "", "p.name", "0", "p.video"),
     )
-    values = {"cutoff": add_days(now_datetime(), -options.retain_days), "terms": tuple(options.terms), "page": PAGE}
+    values = {"cutoff": add_days(now_datetime(), -RETAIN_DAYS), "start": START_DATE, "page": PAGE}
     for kind, table, join, row, idx, url in sources:
         after = ("1900-01-01", "", "")
         while True:
@@ -118,7 +112,7 @@ def _candidates(options):
                 JOIN `tabCourse Sessions` s ON s.name = p.course_session
                 JOIN `tabWeekly Timeslot` w ON w.name = s.weekly_timeslot
                 WHERE p.status = 'Published' AND w.term IS NOT NULL AND COALESCE(p.posted_at, p.creation) <= %(cutoff)s
-                    AND {url} LIKE '/private/files/%%' {"AND w.term IN %(terms)s" if options.terms else ""}
+                    AND {url} LIKE '/private/files/%%' AND p.creation >= %(start)s
                     AND (p.creation, p.name, {row}) > (%(c)s, %(n)s, %(i)s)
                 ORDER BY p.creation, p.name, {row} LIMIT %(page)s
             """, {**values, "kind": kind, "c": after[0], "n": after[1], "i": after[2]}, as_dict=True)

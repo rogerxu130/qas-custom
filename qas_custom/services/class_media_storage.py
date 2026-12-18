@@ -15,7 +15,11 @@ import frappe
 from qas_custom.services.term_media_files import CHUNK
 
 OBJECT = "Class Media Object"
-REQUIRED = ("class_media_endpoint", "class_media_region", "class_media_bucket", "class_media_access_key", "class_media_secret_key")
+# Only the two keys belong in site config. Never put them in code.
+KEYS = ("class_media_access_key", "class_media_secret_key")
+ENDPOINT = "https://s3.us-west-2.idrivee2.com"
+REGION = "us-west-2"
+BUCKET = "qas-student-artworks"
 
 
 class MediaStorageError(OSError):
@@ -47,9 +51,9 @@ def client():
     from botocore.config import Config
 
     conf = frappe.conf
-    if any(not conf.get(key) for key in REQUIRED):
+    if any(not conf.get(key) for key in KEYS) or not (ENDPOINT and REGION and BUCKET):
         raise MediaStorageError("storage_not_configured")
-    parsed = urlparse(conf.class_media_endpoint)
+    parsed = urlparse(ENDPOINT)
     if (parsed.scheme != "https" or not (parsed.hostname or "").endswith(".idrivee2.com") or parsed.username
             or parsed.password or parsed.query or parsed.fragment or parsed.path not in ("", "/")):
         raise MediaStorageError("invalid_storage_endpoint")
@@ -58,10 +62,10 @@ def client():
     # Newer botocore adds checksum headers that S3-compatible services may reject. Content-MD5 is sent instead.
     if "request_checksum_calculation" in Config.OPTION_DEFAULTS:
         options.update(request_checksum_calculation="when_required", response_checksum_validation="when_required")
-    s3 = boto3.client("s3", endpoint_url=conf.class_media_endpoint, region_name=conf.class_media_region,
+    s3 = boto3.client("s3", endpoint_url=ENDPOINT, region_name=REGION,
                       aws_access_key_id=conf.class_media_access_key, aws_secret_access_key=conf.class_media_secret_key,
                       config=Config(**options))
-    return s3, conf.class_media_bucket
+    return s3, BUCKET
 
 
 def _call(action):

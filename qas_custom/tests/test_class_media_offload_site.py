@@ -21,6 +21,8 @@ from qas_custom.services import class_media_storage as storage
 from qas_custom.services import parent_feed, school_admin, teacher_portal, term_media
 
 OBJECT = storage.OBJECT
+# Far in the future, so a run can never pick up real media on the test site.
+START, BEFORE, AFTER = "2099-01-01", "2098-12-31 23:59:59", "2099-01-01 00:00:00"
 
 
 class FakeS3:
@@ -93,11 +95,11 @@ class TestClassMediaOffload(FrappeTestCase):
                 raise unittest.SkipTest(f"{doctype} is not installed on this site")
         self.s3, self.paths = FakeS3(), set()
         self.prefix = "CMTEST-" + uuid.uuid4().hex[:8]
-        self.conf = {"class_media_mode": "free", "class_media_terms": [self.prefix]}
+        self.conf = {"class_media_access_key": "test", "class_media_secret_key": "test", "class_media_mode": None}
         # Jobs commit per file; keep every fixture inside the test transaction instead.
         for patcher in (patch.object(frappe.db, "commit"), patch.object(frappe.db, "rollback"),
                         patch.object(storage, "client", lambda: (self.s3, "bucket")),
-                        patch.dict(frappe.local.conf, self.conf), patch.object(frappe, "enqueue")):
+                        patch.dict(frappe.local.conf, self.conf), patch.object(offload, "START_DATE", START), patch.object(frappe, "enqueue")):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.addCleanup(self._remove_files)
@@ -125,9 +127,9 @@ class TestClassMediaOffload(FrappeTestCase):
     def twin(path):
         return path.with_name(path.stem[:-6] + path.suffix)
 
-    def photo(self, tag="P", content=None, filename=None, status="Published", days=60):
+    def photo(self, tag="P", content=None, filename=None, status="Published", days=60, uploaded=AFTER):
         content = content or b"\xffphoto " + uuid.uuid4().bytes
-        post = self.insert("Session Photo Post", f"{self.prefix}-{tag}", course_session=self.session, title="Test", status=status,
+        post = self.insert("Session Photo Post", f"{self.prefix}-{tag}", course_session=self.session, title="Test", status=status, creation=uploaded,
                            posted_at=add_days(now_datetime(), -days))
         file = self.file(filename or f"{self.prefix}-{tag}.png", content, "Session Photo Post", post)
         self.insert("Session Photo Item", f"{self.prefix}-{tag}-I", parent=post, parenttype="Session Photo Post", parentfield="photos", idx=1, image=file.file_url)
@@ -135,7 +137,7 @@ class TestClassMediaOffload(FrappeTestCase):
 
     def video(self, content=None):
         content = content or b"\xffvideo " + uuid.uuid4().bytes
-        post = self.insert("Session Video Post", self.prefix + "-V", course_session=self.session, title="Test", status="Published",
+        post = self.insert("Session Video Post", self.prefix + "-V", course_session=self.session, title="Test", status="Published", creation=AFTER,
                            posted_at=add_days(now_datetime(), -60))
         file = self.file(self.prefix + ".mp4", content, "Session Video Post", post)
         frappe.db.set_value("Session Video Post", post, "video", file.file_url)
@@ -204,21 +206,18 @@ class TestClassMediaOffload(FrappeTestCase):
                 parent_feed.get_parent_feed_photo_content(photo.post, 1)
         self.assertEqual(self.s3.reads, 0)
 
-    def test_copy_mode_off_mode_drafts_recent_and_other_terms(self):
-        old, recent, draft = self.photo("OLD"), self.photo("NEW", days=5), self.photo("DRAFT", status="Draft")
-        with patch.dict(frappe.local.conf, {"class_media_mode": "off"}):
-            offload.run()
-            self.assertIsNone(self.row(old))
-        with patch.dict(frappe.local.conf, {"class_media_terms": ["Another Term"]}):
-            offload.run()
-            self.assertIsNone(self.row(old))
-        with patch.dict(frappe.local.conf, {"class_media_mode": "copy"}):
-            self.move()
-        self.assertEqual(self.row(old).status, "Copied")
-        self.assertEqual(old.path.read_bytes(), old.content)
-        self.assertTrue(frappe.db.get_value("File", old.file.name, "content_hash"))
-        self.assertIsNone(self.row(recent))
-        self.assertIsNone(self.row(draft))
+    def test_only_published_media_uploaded_since_the_start_date_moves(self):
+        first, before = self.photo("FIRST"), self.photo("BEFORE", uploaded=BEFORE)
+        recent, draft = self.photo("NEW", days=5), self.photo("DRAFT", status="Draft")
+        for conf in ({"class_media_mode": "off"}, {"class_media_mode": "typo"}, {"class_media_mode": False}, {"class_media_secret_key": ""}):
+            with patch.dict(frappe.local.conf, conf):
+                offload.run()
+            self.assertIsNone(self.row(first), conf)
+        self.move()
+        self.assertEqual(self.row(first).status, "Offloaded")
+        for media in (before, recent, draft):
+            self.assertIsNone(self.row(media))
+            self.assertEqual(media.path.read_bytes(), media.content)
 
     def test_off_mode_still_reads_moved_media(self):
         photo = self.photo()
@@ -395,16 +394,33 @@ class TestClassMediaOffload(FrappeTestCase):
 
 
 class TestClassMediaConfiguration(unittest.TestCase):
-    CONF = dict(class_media_endpoint="https://x.sg-1.idrivee2.com", class_media_region="ap-southeast-1", class_media_bucket="b",
-                class_media_access_key="test", class_media_secret_key="test")
+    KEYS = dict(class_media_access_key="test", class_media_secret_key="test")
+    PLACE = dict(ENDPOINT="https://x.idrivee2.com", REGION="r", BUCKET="b")
+
+    def client(self, keys=None, **place):
+        with patch.object(storage.frappe.local, "conf", frappe._dict(self.KEYS if keys is None else keys)), \
+                patch.multiple(storage, **{**self.PLACE, **place}):
+            return storage.client()
 
     def test_endpoint_is_restricted_and_complete(self):
-        for change in ({"class_media_endpoint": "http://x.idrivee2.com"}, {"class_media_endpoint": "https://example.com"},
-                       {"class_media_endpoint": "https://x.idrivee2.com/bucket"}, {"class_media_bucket": ""}):
-            with patch.object(storage.frappe.local, "conf", frappe._dict(self.CONF, **change)), self.assertRaises(storage.MediaStorageError):
-                storage.client()
-        with patch.object(storage.frappe.local, "conf", frappe._dict(self.CONF)):
-            self.assertEqual(storage.client()[1], "b")
+        for place in ({"ENDPOINT": "http://x.idrivee2.com"}, {"ENDPOINT": "https://example.com"},
+                      {"ENDPOINT": "https://x.idrivee2.com/bucket"}, {"ENDPOINT": ""}, {"REGION": ""}):
+            with self.assertRaises(storage.MediaStorageError):
+                self.client(**place)
+        with self.assertRaises(storage.MediaStorageError):
+            self.client(keys={})
+        self.assertEqual(self.client()[1], "b")
+
+    def test_two_keys_are_enough_to_start(self):
+        for conf, mode in (({}, "off"), ({"class_media_mode": "restore"}, "off"), (self.KEYS, "on"),
+                           ({**self.KEYS, "class_media_mode": "off"}, "off"), ({**self.KEYS, "class_media_mode": "restore"}, "restore")):
+            with patch.object(storage.frappe.local, "conf", frappe._dict(conf)):
+                self.assertEqual(offload.current_mode(), mode)
+
+    def test_bucket_location_is_set_in_code(self):
+        with patch.object(storage.frappe.local, "conf", frappe._dict(self.KEYS)):
+            self.assertEqual(storage.client()[1], "qas-student-artworks")
+        self.assertEqual(offload.START_DATE, "2027-01-01")
 
     def test_classroom_readers_use_the_shared_reader(self):
         services = Path(storage.__file__).parent
