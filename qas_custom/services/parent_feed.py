@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from urllib.parse import urlencode
 from urllib.parse import urlsplit
 
+from qas_custom.services.class_media_storage import read_media
 from qas_custom.services.term_media import annotate_media, assert_media_available
 
 import frappe
@@ -472,7 +473,7 @@ def _authorized_media(saved_url, file_name=None, content_type=None, display_cont
         raise frappe.DoesNotExistError
     file_doc = frappe.get_doc("File", file_doc_name)
     filename = file_doc.file_name or file_name or saved_url.rsplit("/", 1)[-1]
-    return {"filename": filename, "content": file_doc.get_content(),
+    return {"filename": filename, "content": read_media(file_doc),
             "content_type": content_type or mimetypes.guess_type(filename)[0] or "application/octet-stream",
             "display_content_as": display_content_as}
 

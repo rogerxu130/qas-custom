@@ -7,6 +7,7 @@ import mimetypes
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
+from qas_custom.services.class_media_storage import read_media
 from qas_custom.services.term_media import annotate_media, assert_media_available
 
 import frappe
@@ -424,7 +425,7 @@ def get_teacher_photo_content_data(photo_post=None, photo_idx=None):
         raise frappe.DoesNotExistError
 
     file_doc = frappe.get_doc("File", file_doc_name)
-    content = file_doc.get_content()
+    content = read_media(file_doc)
     filename = file_doc.file_name or photo_row.image.rsplit("/", 1)[-1]
     content_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
 
@@ -519,7 +520,7 @@ def get_teacher_video_content_data(video_post=None, download=False):
         raise frappe.DoesNotExistError
 
     file_doc = frappe.get_doc("File", file_doc_name)
-    content = file_doc.get_content()
+    content = read_media(file_doc)
     filename = file_doc.file_name or video_post_doc.file_name or video_post_doc.video.rsplit("/", 1)[-1]
     content_type = video_post_doc.mime_type or mimetypes.guess_type(filename)[0] or "application/octet-stream"
 

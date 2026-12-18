@@ -200,6 +200,7 @@ doc_events = {
 		"validate": ["qas_custom.services.term_lifecycle.validate_term_child", "qas_custom.services.school_admin.validate_weekly_timeslot_document"],
 		"on_update": "qas_custom.services.class_record_labels.refresh_linked_course_session_labels",
 	},
+	"File": {"on_trash": "qas_custom.services.class_media_offload.on_file_trash"},
 	"Session Homework": {
 		"validate": "qas_custom.services.session_homework.validate_session_homework",
 	},
@@ -227,6 +228,7 @@ scheduler_events = {
 			"qas_custom.services.admin_followups.scheduled_digest",
 			"qas_custom.tasks.teacher_schedule_reminders.send_teacher_next_day_schedule_reminders",
 		],
+		"0 1-5 * * *": ["qas_custom.services.class_media_offload.enqueue_run"],
 		"0 9 * * *": [
 			"qas_custom.tasks.invoice_overdue_reminders.send_overdue_invoice_reminders",
 			"qas_custom.tasks.invoice_payment_plan_reminders.send_payment_plan_reminders",

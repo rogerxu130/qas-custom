@@ -9,6 +9,7 @@ from pathlib import Path
 import frappe
 from frappe.utils import add_days, cint, get_datetime, now_datetime, today
 
+from qas_custom.services import class_media_storage
 from qas_custom.services.term_media_files import cleanup_eligibility, hash_file, segment, write_parts
 
 ARCHIVE = "Term Media Archive"
@@ -195,9 +196,24 @@ def _source(row, check_hash=False):
     elif frappe.db.get_value("Session Video Post", row["post"], "video") != row["url"]:
         raise ValueError("file_changed")
     path = _local_path(file)
-    if check_hash and hash_file(path) != (row["sha256"], row["bytes"]):
-        raise ValueError("file_changed")
+    if check_hash:
+        moved = class_media_storage.offloaded(row["url"])
+        # The stored hash was verified against IDrive before the local copy was emptied.
+        actual = (moved.sha256, cint(moved.size_bytes)) if moved else hash_file(path)
+        if actual != (row["sha256"], row["bytes"]):
+            raise ValueError("file_changed")
     return path
+
+
+def _archive_source(row, temporary):
+    """Return readable bytes for the archive, fetching moved media into one reused temporary file."""
+    path = _source(row)
+    moved = class_media_storage.offloaded(row["url"])
+    if not moved:
+        return path
+    with open(temporary, "wb") as stream:
+        class_media_storage.download(moved, stream)
+    return temporary
 
 
 def payload(doc):
@@ -260,7 +276,12 @@ def build_archive(archive):
             if count % 10 == 0 or count == len(rows):
                 _update(archive, progress=count)
                 frappe.db.commit()
-        parts = write_parts(_directory(archive), data["entries"], _source, progress=progress, notes=data.get("notes"))
+        temporary = _directory(archive) / "source.tmp"
+        try:
+            parts = write_parts(_directory(archive), data["entries"], lambda row: _archive_source(row, temporary),
+                                progress=progress, notes=data.get("notes"))
+        finally:
+            temporary.unlink(missing_ok=True)
         data["parts"] = parts
         exported = sum(row["status"] == "exported" for row in data["entries"])
         failed = len(data["entries"]) - exported
@@ -485,7 +506,8 @@ def _remove_one(archive, row, actor, reference_fields):
         frappe.db.set_value(REMOVAL, row["key"], "state", "Cancelled")
         return dict(candidate, status="skipped", reason="shared_file", bytes=0)
     frappe.delete_doc("File", row["file_id"], ignore_permissions=True)
-    if path.exists():
+    # Media tracked for IDrive may keep a placeholder; the offload job deletes the stored object.
+    if path.exists() and not class_media_storage.get_object(row["url"]):
         raise OSError("file_not_released")
     _clear_source(row)
     frappe.db.set_value(REMOVAL, row["key"], {"state": "Removed", "removed_at": now_datetime()})

@@ -1,0 +1,156 @@
+{
+ "doctype": "DocType",
+ "name": "Class Media Object",
+ "module": "QAS Custom",
+ "autoname": "hash",
+ "engine": "InnoDB",
+ "creation": "2026-12-18 00:00:00.000000",
+ "modified": "2026-12-18 00:00:00.000000",
+ "owner": "Administrator",
+ "modified_by": "Administrator",
+ "description": "Tracks classroom photos and videos stored in IDrive e2. Maintained by the system; do not edit.",
+ "field_order": [
+  "file_url",
+  "file_id",
+  "kind",
+  "post",
+  "term",
+  "status",
+  "object_key",
+  "mime",
+  "size_bytes",
+  "sha256",
+  "attempts",
+  "error",
+  "copied_at",
+  "armed_at",
+  "offloaded_at",
+  "local_cleared"
+ ],
+ "fields": [
+  {
+   "fieldname": "file_url",
+   "fieldtype": "Small Text",
+   "label": "File URL",
+   "read_only": 1
+  },
+  {
+   "fieldname": "file_id",
+   "fieldtype": "Data",
+   "label": "File ID",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "kind",
+   "fieldtype": "Data",
+   "label": "Kind",
+   "read_only": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "post",
+   "fieldtype": "Data",
+   "label": "Post",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "term",
+   "fieldtype": "Link",
+   "label": "Term",
+   "read_only": 1,
+   "options": "Term",
+   "search_index": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "label": "Status",
+   "read_only": 1,
+   "options": "Copying\nCopied\nOffloaded\nFailed\nSkipped\nDeleting",
+   "search_index": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "object_key",
+   "fieldtype": "Data",
+   "label": "Object Key",
+   "read_only": 1
+  },
+  {
+   "fieldname": "mime",
+   "fieldtype": "Data",
+   "label": "MIME Type",
+   "read_only": 1
+  },
+  {
+   "fieldname": "size_bytes",
+   "fieldtype": "Long Int",
+   "label": "Size (bytes)",
+   "read_only": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "sha256",
+   "fieldtype": "Data",
+   "label": "SHA-256",
+   "read_only": 1
+  },
+  {
+   "fieldname": "attempts",
+   "fieldtype": "Int",
+   "label": "Attempts",
+   "read_only": 1,
+   "default": "0"
+  },
+  {
+   "fieldname": "error",
+   "fieldtype": "Data",
+   "label": "Error",
+   "read_only": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "copied_at",
+   "fieldtype": "Datetime",
+   "label": "Copied At",
+   "read_only": 1
+  },
+  {
+   "fieldname": "armed_at",
+   "fieldtype": "Datetime",
+   "label": "Release Scheduled At",
+   "read_only": 1
+  },
+  {
+   "fieldname": "offloaded_at",
+   "fieldtype": "Datetime",
+   "label": "Offloaded At",
+   "read_only": 1
+  },
+  {
+   "fieldname": "local_cleared",
+   "fieldtype": "Check",
+   "label": "Frappe Copy Cleared",
+   "read_only": 1,
+   "default": "0",
+   "in_standard_filter": 1
+  }
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "report": 1
+  }
+ ],
+ "in_create": 1,
+ "track_changes": 0,
+ "sort_field": "creation",
+ "sort_order": "DESC"
+}

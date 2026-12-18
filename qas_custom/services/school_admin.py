@@ -13,6 +13,7 @@ import mimetypes
 import re
 from urllib.parse import urlencode
 
+from qas_custom.services.class_media_storage import read_media
 from qas_custom.services.term_media import annotate_media, assert_media_available
 from qas_custom.services.enrollment_billing_status import attach_billing_status
 
@@ -4464,7 +4465,7 @@ def _get_school_admin_file_content(file_url, fallback_filename=None, fallback_co
 	filename = file_doc.file_name or fallback_filename or file_url.rsplit("/", 1)[-1]
 	return {
 		"filename": filename,
-		"content": file_doc.get_content(),
+		"content": read_media(file_doc),
 		"content_type": fallback_content_type or mimetypes.guess_type(filename)[0] or "application/octet-stream",
 	}
 
