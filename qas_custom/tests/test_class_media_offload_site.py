@@ -13,7 +13,7 @@ from zipfile import ZipFile
 
 import frappe
 from frappe.tests.utils import FrappeTestCase
-from frappe.utils import add_days, add_to_date, now_datetime
+from frappe.utils import add_to_date, now_datetime
 from frappe.utils.file_manager import save_file
 
 from qas_custom.services import class_media_offload as offload
@@ -127,10 +127,10 @@ class TestClassMediaOffload(FrappeTestCase):
     def twin(path):
         return path.with_name(path.stem[:-6] + path.suffix)
 
-    def photo(self, tag="P", content=None, filename=None, status="Published", days=60, uploaded=AFTER):
+    def photo(self, tag="P", content=None, filename=None, status="Published", uploaded=AFTER):
         content = content or b"\xffphoto " + uuid.uuid4().bytes
         post = self.insert("Session Photo Post", f"{self.prefix}-{tag}", course_session=self.session, title="Test", status=status, creation=uploaded,
-                           posted_at=add_days(now_datetime(), -days))
+                           posted_at=now_datetime())
         file = self.file(filename or f"{self.prefix}-{tag}.png", content, "Session Photo Post", post)
         self.insert("Session Photo Item", f"{self.prefix}-{tag}-I", parent=post, parenttype="Session Photo Post", parentfield="photos", idx=1, image=file.file_url)
         return SimpleNamespace(post=post, file=file, url=file.file_url, content=content, path=Path(file.get_full_path()))
@@ -138,7 +138,7 @@ class TestClassMediaOffload(FrappeTestCase):
     def video(self, content=None):
         content = content or b"\xffvideo " + uuid.uuid4().bytes
         post = self.insert("Session Video Post", self.prefix + "-V", course_session=self.session, title="Test", status="Published", creation=AFTER,
-                           posted_at=add_days(now_datetime(), -60))
+                           posted_at=now_datetime())
         file = self.file(self.prefix + ".mp4", content, "Session Video Post", post)
         frappe.db.set_value("Session Video Post", post, "video", file.file_url)
         return SimpleNamespace(post=post, file=file, url=file.file_url, content=content, path=Path(file.get_full_path()))
@@ -208,14 +208,14 @@ class TestClassMediaOffload(FrappeTestCase):
 
     def test_only_published_media_uploaded_since_the_start_date_moves(self):
         first, before = self.photo("FIRST"), self.photo("BEFORE", uploaded=BEFORE)
-        recent, draft = self.photo("NEW", days=5), self.photo("DRAFT", status="Draft")
+        draft = self.photo("DRAFT", status="Draft")
         for conf in ({"class_media_mode": "off"}, {"class_media_mode": "typo"}, {"class_media_mode": False}, {"class_media_secret_key": ""}):
             with patch.dict(frappe.local.conf, conf):
                 offload.run()
             self.assertIsNone(self.row(first), conf)
         self.move()
         self.assertEqual(self.row(first).status, "Offloaded")
-        for media in (before, recent, draft):
+        for media in (before, draft):
             self.assertIsNone(self.row(media))
             self.assertEqual(media.path.read_bytes(), media.content)
 
@@ -305,7 +305,7 @@ class TestClassMediaOffload(FrappeTestCase):
             self.read(photo)
 
     def test_nothing_is_deleted_without_an_administrator(self):
-        photo = self.photo(days=3000)
+        photo = self.photo()
         self.move()
         with patch.object(self.s3, "delete_object", side_effect=AssertionError("automatic deletion")):
             for _ in range(3):
@@ -420,7 +420,14 @@ class TestClassMediaConfiguration(unittest.TestCase):
     def test_bucket_location_is_set_in_code(self):
         with patch.object(storage.frappe.local, "conf", frappe._dict(self.KEYS)):
             self.assertEqual(storage.client()[1], "qas-student-artworks")
-        self.assertEqual(offload.START_DATE, "2027-01-01")
+        self.assertEqual(offload.START_DATE, "2026-12-19")
+
+    def test_hourly_run_keeps_the_other_hourly_jobs(self):
+        from qas_custom import hooks
+
+        jobs = hooks.scheduler_events["cron"]["0 * * * *"]
+        for job in ("class_media_offload.enqueue_run", "admin_followups.scheduled_digest", "send_teacher_next_day_schedule_reminders"):
+            self.assertTrue(any(name.endswith(job) for name in jobs), job)
 
     def test_classroom_readers_use_the_shared_reader(self):
         services = Path(storage.__file__).parent

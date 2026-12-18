@@ -18,7 +18,7 @@ import uuid
 from pathlib import Path
 
 import frappe
-from frappe.utils import add_days, add_to_date, cint, get_datetime, now_datetime
+from frappe.utils import add_to_date, cint, get_datetime, now_datetime
 
 from qas_custom.services import class_media_storage as storage
 from qas_custom.services import term_media
@@ -26,8 +26,7 @@ from qas_custom.services.term_media_files import hash_file
 
 OBJECT = storage.OBJECT
 # Posts created before this site-time date stay in Frappe for good.
-START_DATE = "2027-01-01"
-RETAIN_DAYS = 30
+START_DATE = "2026-12-19"
 BUDGET_SECONDS = 2400
 MAX_ATTEMPTS = 5
 PAGE = 200
@@ -96,12 +95,12 @@ def _each(items, action, deadline):
 
 
 def _candidates():
-    """Yield published, untracked private media uploaded since START_DATE and past the retention period, oldest first."""
+    """Yield published, untracked private media uploaded since START_DATE, oldest first."""
     sources = (
         ("photo", "`tabSession Photo Post`", "JOIN `tabSession Photo Item` i ON i.parent = p.name AND i.parenttype = 'Session Photo Post' AND i.parentfield = 'photos'", "i.name", "i.idx", "i.image"),
         ("video", "`tabSession Video Post`", "", "p.name", "0", "p.video"),
     )
-    values = {"cutoff": add_days(now_datetime(), -RETAIN_DAYS), "start": START_DATE, "page": PAGE}
+    values = {"start": START_DATE, "page": PAGE}
     for kind, table, join, row, idx, url in sources:
         after = ("1900-01-01", "", "")
         while True:
@@ -111,7 +110,7 @@ def _candidates():
                 FROM {table} p {join}
                 JOIN `tabCourse Sessions` s ON s.name = p.course_session
                 JOIN `tabWeekly Timeslot` w ON w.name = s.weekly_timeslot
-                WHERE p.status = 'Published' AND w.term IS NOT NULL AND COALESCE(p.posted_at, p.creation) <= %(cutoff)s
+                WHERE p.status = 'Published' AND w.term IS NOT NULL
                     AND {url} LIKE '/private/files/%%' AND p.creation >= %(start)s
                     AND (p.creation, p.name, {row}) > (%(c)s, %(n)s, %(i)s)
                 ORDER BY p.creation, p.name, {row} LIMIT %(page)s

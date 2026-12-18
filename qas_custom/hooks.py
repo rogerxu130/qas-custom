@@ -227,8 +227,8 @@ scheduler_events = {
 			"qas_custom.tasks.campus_admin_trial_digest.send_campus_admin_next_day_trial_digests",
 			"qas_custom.services.admin_followups.scheduled_digest",
 			"qas_custom.tasks.teacher_schedule_reminders.send_teacher_next_day_schedule_reminders",
+			"qas_custom.services.class_media_offload.enqueue_run",
 		],
-		"0 1-5 * * *": ["qas_custom.services.class_media_offload.enqueue_run"],
 		"0 9 * * *": [
 			"qas_custom.tasks.invoice_overdue_reminders.send_overdue_invoice_reminders",
 			"qas_custom.tasks.invoice_payment_plan_reminders.send_payment_plan_reminders",
