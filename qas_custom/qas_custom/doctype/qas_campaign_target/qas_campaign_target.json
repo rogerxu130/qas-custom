@@ -1,0 +1,249 @@
+{
+ "doctype": "DocType",
+ "name": "QAS Campaign Target",
+ "module": "QAS Custom",
+ "engine": "InnoDB",
+ "field_order": [
+  "campaign",
+  "student",
+  "parent_record",
+  "student_name",
+  "parent_name",
+  "campus",
+  "batch",
+  "status",
+  "status_label",
+  "latest_comment",
+  "has_comment",
+  "latest_term",
+  "is_current",
+  "course",
+  "courses_text",
+  "selected_terms",
+  "dates_section",
+  "sent_date",
+  "reminder_date",
+  "responded_date",
+  "incentive_ready_date",
+  "incentive_delivered_date",
+  "incentive_delivered_by",
+  "siblings_section",
+  "siblings_html",
+  "target_key"
+ ],
+ "fields": [
+  {
+   "fieldname": "campaign",
+   "label": "Campaign",
+   "fieldtype": "Link",
+   "options": "QAS Campaign",
+   "reqd": 1,
+   "set_only_once": 1,
+   "search_index": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "student",
+   "label": "Student Record",
+   "fieldtype": "Link",
+   "options": "Student",
+   "set_only_once": 1
+  },
+  {
+   "fieldname": "parent_record",
+   "label": "Parent Record",
+   "fieldtype": "Link",
+   "options": "Parent",
+   "reqd": 1,
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "student_name",
+   "label": "Student",
+   "fieldtype": "Data",
+   "read_only": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "parent_name",
+   "label": "Parent",
+   "fieldtype": "Data",
+   "read_only": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "campus",
+   "label": "Campus",
+   "fieldtype": "Link",
+   "options": "Campus",
+   "read_only": 1,
+   "search_index": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "batch",
+   "label": "Batch",
+   "fieldtype": "Data",
+   "search_index": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "status",
+   "label": "Workflow Status",
+   "fieldtype": "Select",
+   "options": "Not sent\nSent\nResponded\nIncentive ready\nIncentive delivered\nDeclined\nNot eligible",
+   "reqd": 1,
+   "default": "Not sent",
+   "search_index": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "status_label",
+   "label": "Status",
+   "fieldtype": "Data",
+   "read_only": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "latest_comment",
+   "label": "Latest Comment",
+   "fieldtype": "Small Text",
+   "read_only": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "has_comment",
+   "label": "Has Comment",
+   "fieldtype": "Check",
+   "read_only": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "latest_term",
+   "label": "Latest Term",
+   "fieldtype": "Link",
+   "options": "Term",
+   "read_only": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "is_current",
+   "label": "Currently Enrolled",
+   "fieldtype": "Check",
+   "read_only": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "course",
+   "label": "Primary Course",
+   "fieldtype": "Link",
+   "options": "Course",
+   "read_only": 1
+  },
+  {
+   "fieldname": "courses_text",
+   "label": "Courses",
+   "fieldtype": "Small Text",
+   "read_only": 1
+  },
+  {
+   "fieldname": "selected_terms",
+   "label": "Selected Terms",
+   "fieldtype": "Small Text",
+   "read_only": 1
+  },
+  {
+   "fieldname": "dates_section",
+   "label": "Activity Dates",
+   "fieldtype": "Section Break"
+  },
+  {
+   "fieldname": "sent_date",
+   "label": "Sent Date",
+   "fieldtype": "Date"
+  },
+  {
+   "fieldname": "reminder_date",
+   "label": "Reminder Date",
+   "fieldtype": "Date"
+  },
+  {
+   "fieldname": "responded_date",
+   "label": "Responded Date",
+   "fieldtype": "Date"
+  },
+  {
+   "fieldname": "incentive_ready_date",
+   "label": "Incentive Ready Date",
+   "fieldtype": "Date"
+  },
+  {
+   "fieldname": "incentive_delivered_date",
+   "label": "Incentive Delivered Date",
+   "fieldtype": "Date"
+  },
+  {
+   "fieldname": "incentive_delivered_by",
+   "label": "Incentive Delivered By",
+   "fieldtype": "Link",
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "fieldname": "siblings_section",
+   "label": "Siblings in this campaign",
+   "fieldtype": "Section Break",
+   "collapsible": 1
+  },
+  {
+   "fieldname": "siblings_html",
+   "label": "Siblings",
+   "fieldtype": "HTML"
+  },
+  {
+   "fieldname": "target_key",
+   "label": "Target Key",
+   "fieldtype": "Data",
+   "unique": 1,
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1
+  }
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1,
+   "report": 1,
+   "export": 1,
+   "share": 1,
+   "email": 1,
+   "print": 1,
+   "import": 1
+  },
+  {
+   "role": "School Admin",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "report": 1,
+   "delete": 1
+  }
+ ],
+ "track_changes": 1,
+ "autoname": "QCT-.YYYY.-.#####",
+ "title_field": "student_name",
+ "show_title_field_in_link": 1,
+ "search_fields": "student_name,parent_name",
+ "sort_field": "parent_name",
+ "sort_order": "ASC",
+ "allow_import": 1
+}

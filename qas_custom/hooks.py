@@ -200,7 +200,16 @@ doc_events = {
 		"validate": ["qas_custom.services.term_lifecycle.validate_term_child", "qas_custom.services.school_admin.validate_weekly_timeslot_document"],
 		"on_update": "qas_custom.services.class_record_labels.refresh_linked_course_session_labels",
 	},
-	"File": {"on_trash": "qas_custom.services.class_media_offload.on_file_trash"},
+	"File": {
+		"before_validate": "qas_custom.services.campaigns.validate_target_file",
+		"validate": "qas_custom.services.campaigns.validate_target_file",
+		"on_trash": "qas_custom.services.class_media_offload.on_file_trash",
+	},
+	"Comment": {
+		"after_insert": "qas_custom.services.campaigns.sync_latest_comment",
+		"on_update": "qas_custom.services.campaigns.sync_latest_comment",
+		"on_trash": "qas_custom.services.campaigns.sync_latest_comment",
+	},
 	"Session Homework": {
 		"validate": "qas_custom.services.session_homework.validate_session_homework",
 	},

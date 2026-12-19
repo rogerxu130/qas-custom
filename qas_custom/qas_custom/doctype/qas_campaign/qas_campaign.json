@@ -1,0 +1,116 @@
+{
+ "doctype": "DocType",
+ "name": "QAS Campaign",
+ "module": "QAS Custom",
+ "engine": "InnoDB",
+ "field_order": [
+  "campaign_name",
+  "campaign_type",
+  "status",
+  "start_date",
+  "end_date",
+  "target_unit",
+  "action_label",
+  "has_incentive",
+  "incentive_description",
+  "description"
+ ],
+ "fields": [
+  {
+   "fieldname": "campaign_name",
+   "label": "Campaign Name",
+   "fieldtype": "Data",
+   "reqd": 1,
+   "unique": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "campaign_type",
+   "label": "Campaign Type",
+   "fieldtype": "Select",
+   "options": "Review\nReferral\nRe-enrolment\nEvent\nOther",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "status",
+   "label": "Status",
+   "fieldtype": "Select",
+   "options": "Draft\nActive\nClosed",
+   "reqd": 1,
+   "default": "Draft",
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "start_date",
+   "label": "Start Date",
+   "fieldtype": "Date"
+  },
+  {
+   "fieldname": "end_date",
+   "label": "End Date",
+   "fieldtype": "Date"
+  },
+  {
+   "fieldname": "target_unit",
+   "label": "Target Unit",
+   "fieldtype": "Select",
+   "options": "Student\nFamily",
+   "reqd": 1,
+   "default": "Student"
+  },
+  {
+   "fieldname": "action_label",
+   "label": "Response Status Label",
+   "fieldtype": "Data",
+   "reqd": 1,
+   "default": "Responded"
+  },
+  {
+   "fieldname": "has_incentive",
+   "label": "Has Incentive",
+   "fieldtype": "Check"
+  },
+  {
+   "fieldname": "incentive_description",
+   "label": "Incentive Description",
+   "fieldtype": "Data",
+   "depends_on": "has_incentive",
+   "mandatory_depends_on": "has_incentive"
+  },
+  {
+   "fieldname": "description",
+   "label": "Description",
+   "fieldtype": "Text Editor",
+   "description": "Do not put parent screenshots here. Attach them privately to the campaign target."
+  }
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1,
+   "report": 1,
+   "export": 1,
+   "share": 1,
+   "email": 1,
+   "print": 1,
+   "import": 1
+  },
+  {
+   "role": "School Admin",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "report": 1
+  }
+ ],
+ "track_changes": 1,
+ "autoname": "field:campaign_name",
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "allow_import": 1
+}
