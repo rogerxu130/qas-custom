@@ -198,7 +198,8 @@
    "fieldname": "siblings_section",
    "label": "Siblings in this campaign",
    "fieldtype": "Section Break",
-   "collapsible": 1
+   "collapsible": 1,
+   "collapsible_depends_on": "eval:true"
   },
   {
    "fieldname": "siblings_html",
