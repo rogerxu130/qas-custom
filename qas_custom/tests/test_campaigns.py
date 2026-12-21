@@ -217,9 +217,10 @@ class TestCampaigns(FrappeTestCase):
                              ("Opted out student", opted_out), ("No parent", None)):
             self.attendance(end, self.make_student(name, parent))
         preview = api.preview_import(self.campaign.name, [self.t4])
-        self.assertEqual({"inactive": 1, "invalid_email": 1, "unsubscribed": 1, "no_parent": 1},
+        self.assertEqual({"inactive": 1, "invalid_email": 1, "no_parent": 1},
                          preview["exclusions"])
-        self.assertEqual(2, api.import_students(self.campaign.name, [self.t4])["added"])
+        self.assertEqual(1, preview["unsubscribed_emails"])
+        self.assertEqual(3, api.import_students(self.campaign.name, [self.t4])["added"])
         target = frappe.get_doc(TARGET, {"campaign": self.campaign.name, "student": self.alice})
         # The opt-out is on a different Parent record with the same address.
         frappe.db.set_value("Parent", self.other_parent, "mass_email_unsubscribed", 1)
@@ -229,8 +230,7 @@ class TestCampaigns(FrappeTestCase):
         target.status = "Sent"
         with self.assertRaisesRegex(frappe.ValidationError, "unsubscribed"):
             target.save()
-        with self.assertRaisesRegex(frappe.ValidationError, "unsubscribed"):
-            api.add_student(self.campaign.name, self.cal)
+        self.assertTrue(api.add_student(self.campaign.name, self.cal)["target"])
 
     def test_xlsx_merges_families_and_preserves_eligibility_and_plain_text(self):
         self.seed_roster()

@@ -1,6 +1,7 @@
 """Role-checked Desk endpoints for QAS Campaign."""
 
 import frappe
+from frappe.rate_limiter import rate_limit
 
 from qas_custom.services import campaign_emails, campaigns
 
@@ -103,9 +104,9 @@ def select_email_account(campaign=None, account=None):
 
 
 @frappe.whitelist(methods=["POST"])
-def email_review(campaign=None, batch=None, campus=None, email_type=None, templates=None):
+def email_review(campaign=None, batch=None, campus=None, email_type=None, templates=None, resend=0):
     campaigns.require_admin()
-    return campaign_emails.review(campaigns.campaign_doc(campaign), batch, campus, email_type, templates)
+    return campaign_emails.review(campaigns.campaign_doc(campaign), batch, campus, email_type, templates, resend)
 
 
 @frappe.whitelist(methods=["POST"])
@@ -124,6 +125,42 @@ def send_test_email(campaign=None, selection=None, email=None, row_id=None):
     )
 
 
+@frappe.whitelist(methods=["POST"])
+def send(campaign=None, kind=None, email_type=None, selection=None, templates=None, rows=None, resend=0):
+    campaigns.require_admin()
+    return campaign_emails.send(
+        campaigns.campaign_doc(campaign, lock=True, permission="write"),
+        kind, email_type, selection, templates, rows, resend,
+    )
+
+
+@frappe.whitelist(methods=["GET", "POST"])
+def email_delivery_status(campaign=None):
+    campaigns.require_admin()
+    return campaign_emails.delivery_status(campaigns.campaign_doc(campaign))
+
+
+@frappe.whitelist(methods=["POST"])
+def cancel_pending_emails(campaign=None):
+    campaigns.require_admin()
+    return campaign_emails.cancel_pending(campaigns.campaign_doc(campaign, lock=True, permission="write"))
+
+
+@frappe.whitelist(methods=["POST"])
+def retry_failed_email(campaign=None, name=None):
+    campaigns.require_admin()
+    return campaign_emails.retry_failed(campaigns.campaign_doc(campaign, lock=True, permission="write"), name)
+
+
+@frappe.whitelist(methods=["POST"])
+def set_family_subscription(target=None, unsubscribe=1):
+    campaigns.require_admin()
+    doc = frappe.get_doc(campaigns.TARGET, target)
+    doc.check_permission("write")
+    campaign_emails.set_family_subscription(doc, unsubscribe)
+
+
 @frappe.whitelist(allow_guest=True, methods=["GET", "POST"])
-def unsubscribe(test=None):
-    campaign_emails.unsubscribe_preview()
+@rate_limit(limit=30, seconds=60)
+def unsubscribe(token=None, test=None):
+    campaign_emails.unsubscribe_request(token, test)

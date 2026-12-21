@@ -7,6 +7,8 @@ from frappe.utils import cint, nowdate
 
 from qas_custom.services.campaigns import (
     CAMPAIGN,
+    CAMPAIGN_EMAIL,
+    IN_FLIGHT,
     SNAPSHOT_FIELDS,
     STEPS,
     TARGET,
@@ -38,7 +40,8 @@ class QASCampaignTarget(Document):
         if not self.campaign:
             frappe.throw(_("Select a campaign."))
         campaign = frappe.get_doc(CAMPAIGN, self.campaign, for_update=True)
-        require_open(campaign)
+        if not self.flags.campaign_delivery:
+            require_open(campaign)
         previous = self.get_doc_before_save()
         if previous:
             if self.campaign != previous.campaign or self.student != previous.student:
@@ -46,11 +49,16 @@ class QASCampaignTarget(Document):
             for field in (*SNAPSHOT_FIELDS, "target_key", "parent_record", "latest_comment", "has_comment",
                           "incentive_delivered_by"):
                 self.set(field, previous.get(field))
+            if not self.flags.campaign_delivery:
+                self.last_email = previous.last_email
+                self.sent_template = previous.sent_template
         else:
             self.set_initial_snapshot(campaign)
             self.latest_comment = None
             self.has_comment = 0
             self.incentive_delivered_by = None
+            self.last_email = None
+            self.sent_template = None
 
         self.validate_status(campaign, previous)
         self.status_label = campaign.action_label if self.status == "Responded" else self.status
@@ -74,7 +82,9 @@ class QASCampaignTarget(Document):
                 frappe.throw(_("Family campaign targets must use a parent record."))
             identity_field = "parent_record"
 
-        parent = require_recipient(self.parent_record, self.flags.campaign_recipients)
+        parent = require_recipient(
+            self.parent_record, self.flags.campaign_recipients, check_unsubscribe=False,
+        )
         snapshot["parent_name"] = parent["parent_name"]
         for field in SNAPSHOT_FIELDS:
             self.set(field, snapshot.get(field, 0 if field == "is_current" else None))
@@ -92,7 +102,7 @@ class QASCampaignTarget(Document):
         old_status = previous.status if previous else "Not sent"
         if self.status == old_status or self.status not in STEPS:
             return
-        if self.status == "Sent":
+        if self.status == "Sent" and not self.flags.campaign_delivery:
             require_recipient(self.parent_record, self.flags.campaign_recipients)
 
         new_index = STEPS.index(self.status)
@@ -117,5 +127,7 @@ class QASCampaignTarget(Document):
 
     def on_trash(self):
         require_open(frappe.get_doc(CAMPAIGN, self.campaign, for_update=True))
+        if self.last_email and frappe.db.get_value(CAMPAIGN_EMAIL, self.last_email, "status") in IN_FLIGHT:
+            frappe.throw(_("A target with a campaign email in progress cannot be deleted."))
         if self.status != "Not sent":
             frappe.throw(_("Only Not sent targets can be deleted. Use Declined or Not eligible for other targets."))

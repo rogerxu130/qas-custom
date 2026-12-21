@@ -24,7 +24,7 @@ EXCLUDED_STATUSES = ("Declined", "Not eligible")
 REASONS = ("no_parent", "unsubscribed", "inactive", "invalid_email", "excluded_status")
 REASON_LABELS = {
     "no_parent": "No linked parent",
-    "unsubscribed": "Parent unsubscribed from mass emails",
+    "unsubscribed": "Parent unsubscribed from promotional emails",
     "inactive": "Inactive parent",
     "invalid_email": "No valid parent email",
     "excluded_status": "Declined or not eligible",
@@ -196,10 +196,10 @@ class Recipients:
         return None
 
 
-def require_recipient(parent, recipients=None):
+def require_recipient(parent, recipients=None, *, check_unsubscribe=True):
     if recipients is None:
         recipients = Recipients([parent])
-    reason = recipients.reason(parent)
+    reason = recipients.reason(parent, check_unsubscribe=check_unsubscribe)
     if reason:
         frappe.throw(_(REASON_LABELS[reason]))
     return recipients.get(parent)
@@ -241,13 +241,17 @@ def _import_candidates(campaign, terms, campuses=None, courses=None, only_curren
                                         pluck=True, for_update=lock))
     exclusions = Counter()
     eligible_emails = set()
+    unsubscribed_emails = set()
     candidates = {}
     skipped = 0
     for student, snapshot in filtered.items():
         record = student_rows.get(student, frappe._dict())
-        reason = recipients.reason(record.guardian)
+        reason = recipients.reason(record.guardian, check_unsubscribe=False)
         if not reason:
-            eligible_emails.add(recipients.email(record.guardian))
+            address = recipients.email(record.guardian)
+            eligible_emails.add(address)
+            if recipients.is_unsubscribed(record.guardian):
+                unsubscribed_emails.add(address)
         if student in existing:
             skipped += 1
         elif reason:
@@ -258,7 +262,9 @@ def _import_candidates(campaign, terms, campuses=None, courses=None, only_curren
         "matched_students": len(filtered), "matched_emails": len(eligible_emails),
         "current_students": sum(snapshot["is_current"] for snapshot in filtered.values()),
         "reference_term": roster.reference, "per_term": per_term, "existing": skipped,
-        "exclusions": {reason: exclusions[reason] for reason in REASONS if reason != "excluded_status"},
+        "exclusions": {reason: exclusions[reason] for reason in REASONS
+                       if reason not in ("unsubscribed", "excluded_status")},
+        "unsubscribed_emails": len(unsubscribed_emails),
         "to_add": len(candidates),
     }
     return summary, candidates, recipients
@@ -293,7 +299,7 @@ def add_student(campaign, student):
     if name:
         frappe.throw(_("This student is already in the campaign."))
     recipients = Recipients([record.guardian])
-    require_recipient(record.guardian, recipients)
+    require_recipient(record.guardian, recipients, check_unsubscribe=False)
     snapshot, _courses = Roster().snapshot(student)
     target = _insert_student(campaign, record, snapshot, recipients)
     return {"target": target.name, "has_roster": bool(snapshot["latest_term"])}
@@ -380,6 +386,8 @@ def target_context(target):
     siblings = _siblings([doc], all_rows, recipients)
     return {
         "closed": campaign.status == "Closed", "has_incentive": cint(campaign.has_incentive),
+        "unsubscribed": recipients.is_unsubscribed(doc.parent_record)
+        or bool(cint(frappe.db.get_value("Parent", doc.parent_record, "mass_email_unsubscribed"))),
         "action_label": campaign.action_label,
         "siblings": [{field: row[field] for field in
                       ("name", "student_name", "campus", "status_label", "latest_comment")} for row in siblings],

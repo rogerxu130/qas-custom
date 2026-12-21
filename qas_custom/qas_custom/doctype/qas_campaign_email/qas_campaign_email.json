@@ -26,7 +26,11 @@
   "sent_at",
   "unsubscribed_at",
   "unsubscribe_token",
-  "dedupe_key"
+  "dedupe_key",
+  "sender_name",
+  "sender_email",
+  "parents_json",
+  "target_statuses_json"
  ],
  "fields": [
   {
@@ -204,6 +208,38 @@
    "label": "Dedupe Key",
    "fieldtype": "Data",
    "unique": 1,
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "sender_name",
+   "label": "Sender Name",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "sender_email",
+   "label": "Sender Email",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "parents_json",
+   "label": "Parents",
+   "fieldtype": "JSON",
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "target_statuses_json",
+   "label": "Target Statuses",
+   "fieldtype": "JSON",
    "hidden": 1,
    "read_only": 1,
    "no_copy": 1

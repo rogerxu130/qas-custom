@@ -29,6 +29,7 @@
    "fieldtype": "Link",
    "options": "QAS Campaign",
    "reqd": 1,
+   "set_only_once": 1,
    "in_standard_filter": 1
   },
   {

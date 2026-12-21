@@ -184,3 +184,203 @@ class TestCampaignEmailDesk(FrappeTestCase):
             for method in calls:
                 with self.subTest(method=method.__name__), self.assertRaises(frappe.PermissionError):
                     method(campaign=self.campaign)
+
+    def test_template_save_rejects_unknown_variable_and_duplicate_is_untested(self):
+        template = frappe.get_doc(campaign_emails.TEMPLATE, self.template)
+        template.body = "{{ extra.typo }}"
+        with self.assertRaises(frappe.ValidationError):
+            template.save()
+        frappe.clear_messages()
+        self._tested()
+        duplicate = frappe.copy_doc(template.reload()).insert()
+        self.assertFalse(duplicate.tested_hash)
+        self.assertFalse(duplicate.last_tested_on)
+        self.assertFalse(duplicate.last_tested_to)
+
+    def _tested(self, email_type="Promotional"):
+        template = frappe.get_doc(campaign_emails.TEMPLATE, self.template)
+        account = campaign_emails._account(self.account)
+        frappe.db.set_value(campaign_emails.TEMPLATE, self.template, "tested_hash",
+                            campaign_emails._test_hash(template, account, email_type))
+
+    def _submit(self, row=None, email_type="Promotional", resend=0):
+        row = row or self.row()
+        with patch.object(campaign_emails, "_start_dispatch"):
+            return api.send(
+                self.campaign, "Initial", email_type, {"batch": "1"}, self.selection["templates"],
+                [{"id": row["id"], "preview_hash": row["preview_hash"]}], resend,
+            )
+
+    def _record(self, status="Pending"):
+        return frappe.get_doc(campaign_emails.EMAIL, {"campaign": self.campaign, "status": status})
+
+    def _process(self, record):
+        campaign = frappe.get_doc("QAS Campaign", record.campaign, for_update=True)
+        return campaign_emails._queue_pending(campaign, record)
+
+    def test_stale_previews_and_untested_template_or_account_are_rejected(self):
+        self._tested()
+        stale = self.row()
+        api.edit_email_rows(self.campaign, self.selection, [stale["id"]], "greeting", "Abigail")
+        with self.assertRaisesRegex(frappe.ValidationError, "changed"):
+            self._submit(stale)
+        template = frappe.get_doc(campaign_emails.TEMPLATE, self.template)
+        template.subject = "Updated {{ parent_first_name }}"
+        template.save()
+        with self.assertRaisesRegex(frappe.ValidationError, "fresh test"):
+            self._submit()
+        self._tested()
+        other = self.fixture("Email Account", "Alt SMTP", email_id="alt-smtp@example.test", enable_outgoing=1)
+        api.select_email_account(self.campaign, other)
+        with self.assertRaisesRegex(frappe.ValidationError, "fresh test"):
+            self._submit()
+
+    def test_duplicate_send_yamm_and_explicit_resend(self):
+        self._tested()
+        first_preview = self.row()
+        self.assertEqual({"queued": 1}, self._submit(first_preview))
+        with self.assertRaisesRegex(frappe.ValidationError, "eligible"):
+            self._submit(first_preview)
+        self.assertEqual(1, frappe.db.count(campaign_emails.EMAIL, {"campaign": self.campaign}))
+        self.assertEqual({"cancelled": 1}, api.cancel_pending_emails(self.campaign))
+        self.assertEqual(2, api.bulk_update([self.first], "sent", sent_note="YAMM")["updated"])
+        self.assertIn("This family already received a campaign email.", self.row()["errors"])
+        retry = api.email_review(self.campaign, **self.selection, resend=1)["rows"][0]
+        self.assertFalse(retry["checked"])
+        self.assertFalse(retry["errors"])
+        self.assertEqual({"queued": 1}, self._submit(retry, resend=1))
+
+    def test_pending_guard_and_queue_error_retry_with_original_entry(self):
+        self._tested()
+        self._submit()
+        record = self._record()
+        campaign = frappe.get_doc("QAS Campaign", self.campaign)
+        campaign.status = "Closed"
+        with self.assertRaisesRegex(frappe.ValidationError, "emails in progress"):
+            campaign.save()
+        frappe.clear_messages()
+        self.assertTrue(self._process(record))
+        record.reload()
+        queue = record.email_queue
+        frappe.db.set_value("Email Queue", queue, "status", "Error")
+        campaign_emails._write_back(record)
+        self.assertEqual("Not sent", frappe.db.get_value("QAS Campaign Target", self.first, "status"))
+        self.assertEqual("Failed", record.reload().status)
+        with patch.object(campaign_emails, "_start_dispatch"):
+            self.assertTrue(api.retry_failed_email(self.campaign, record.name)["retried"])
+        self.assertTrue(self._process(record.reload()))
+        self.assertEqual(queue, record.reload().email_queue)
+        self.assertEqual("Not Sent", frappe.db.get_value("Email Queue", queue, "status"))
+        self.assertEqual(1, frappe.db.count("Email Queue", {"reference_doctype": campaign_emails.EMAIL,
+                                                            "reference_name": record.name}))
+        frappe.db.set_value("Parent", self.parent, "mass_email_unsubscribed", 1)
+        frappe.db.set_value("QAS Campaign Target", self.first, "status", "Declined")
+        frappe.db.set_value("QAS Campaign", self.campaign, "status", "Closed")
+        frappe.db.set_value("Email Queue", queue, "status", "Sent")
+        campaign_emails._write_back(record)
+        status, sent_date = frappe.db.get_value("QAS Campaign Target", self.first, ["status", "sent_date"])
+        self.assertEqual("Declined", status)
+        self.assertTrue(sent_date)
+        self.assertEqual("Sent", frappe.db.get_value("QAS Campaign Target", self.second, "status"))
+
+    def test_promotional_opt_out_rechecked_and_non_promotional_can_send(self):
+        self._tested()
+        self._submit()
+        record = self._record()
+        frappe.db.set_value("Parent", self.other, "mass_email_unsubscribed", 1)
+        self.assertFalse(self._process(record))
+        self.assertEqual("Skipped", record.reload().status)
+        self.assertFalse(record.dedupe_key)
+        self.selection["email_type"] = "Non-promotional"
+        self._tested("Non-promotional")
+        row = self.row()
+        self.assertFalse(row["errors"])
+        self.assertTrue(row["unsubscribed"])
+        self.assertNotIn("unsubscribe", row["preview"]["body_html"])
+        self._submit(row, "Non-promotional")
+        self.assertTrue(self._process(self._record()))
+
+    def test_review_campaign_and_invalid_opted_out_addresses_are_blocked(self):
+        frappe.db.set_value("QAS Campaign", self.campaign, "campaign_type", "Review")
+        with self.assertRaisesRegex(frappe.ValidationError, "email type"):
+            self._submit(self.row(), "Non-promotional")
+        frappe.db.set_value("QAS Campaign", self.campaign, "campaign_type", "Other")
+        frappe.db.set_value("Parent", self.parent, {"mass_email_unsubscribed": 1, "email": None, "linked_user": None})
+        for email_type in campaign_emails.EMAIL_TYPES:
+            self.selection["email_type"] = email_type
+            self.assertIn("No valid parent email", self.row()["errors"])
+
+    def test_disabled_account_does_not_fall_back_and_attempt_confirms_account(self):
+        from frappe.email.doctype.email_account.email_account import EmailAccount
+
+        default = self.fixture("Email Account", "Default", email_id="default@example.test",
+                               enable_outgoing=1, default_outgoing=1)
+        frappe.local.outgoing_email_account = {}
+        self.assertEqual(default, EmailAccount.find_outgoing().name)
+        self._tested()
+        self._submit()
+        record = self._record()
+        self.assertTrue(self._process(record))
+        self.assertEqual(self.account, frappe.db.get_value("Email Queue", record.reload().email_queue, "email_account"))
+        frappe.db.set_value("Email Queue", record.email_queue, "status", "Error")
+        campaign_emails._write_back(record)
+        with patch.object(campaign_emails, "_start_dispatch"):
+            api.retry_failed_email(self.campaign, record.name)
+        frappe.db.set_value("Email Account", self.account, "enable_outgoing", 0)
+        self.assertFalse(self._process(record.reload()))
+        self.assertEqual("Failed", record.reload().status)
+        self.assertEqual("Error", frappe.db.get_value("Email Queue", record.email_queue, "status"))
+
+    def test_unsubscribe_get_and_post_are_idempotent_keep_responses(self):
+        self._tested()
+        self._submit()
+        record = self._record()
+        self.assertTrue(self._process(record))
+        record.reload()
+        frappe.db.set_value("QAS Campaign Target", self.second, "status", "Responded")
+        with (
+            patch.object(frappe.local, "request", frappe._dict(method="GET"), create=True),
+            patch.object(campaign_emails, "get_csrf_token", return_value="fictional-token"),
+            patch.object(frappe, "respond_as_web_page") as page,
+        ):
+            campaign_emails.unsubscribe_request(record.unsubscribe_token)
+            self.assertIn('method="post"', page.call_args.args[1])
+            self.assertFalse(frappe.db.get_value("Parent", self.parent, "mass_email_unsubscribed"))
+            campaign_emails.unsubscribe_request(test=1)
+            self.assertFalse(frappe.db.get_value("Parent", self.parent, "mass_email_unsubscribed"))
+            frappe.local.request.method = "POST"
+            campaign_emails.unsubscribe_request(record.unsubscribe_token)
+            processed_at = record.reload().unsubscribed_at
+            campaign_emails.unsubscribe_request(record.unsubscribe_token)
+            self.assertEqual(processed_at, record.reload().unsubscribed_at)
+        for parent in (self.parent, self.other):
+            self.assertEqual(1, frappe.db.get_value("Parent", parent, "mass_email_unsubscribed"))
+        self.assertEqual("Declined", frappe.db.get_value("QAS Campaign Target", self.first, "status"))
+        self.assertEqual("Responded", frappe.db.get_value("QAS Campaign Target", self.second, "status"))
+        api.set_family_subscription(self.first, unsubscribe=0)
+        self.assertFalse(frappe.db.get_value("Parent", self.parent, "mass_email_unsubscribed"))
+        self.assertEqual("Declined", frappe.db.get_value("QAS Campaign Target", self.first, "status"))
+
+    def test_queue_limit_and_missing_delivery_result(self):
+        self._tested()
+        self._submit()
+        record = self._record()
+        self.assertTrue(self._process(record))
+        for index in range(campaign_emails.MAX_IN_FLIGHT - 1):
+            self.fixture("Email Queue", f"Queue {index}", status="Not Sent",
+                         reference_doctype=campaign_emails.EMAIL, reference_name=f"Fixture {index}")
+        self.assertEqual(0, campaign_emails._queue_capacity())
+        record.reload()
+        frappe.db.delete("Email Queue", {"name": record.email_queue})
+        campaign_emails._write_back(record)
+        self.assertEqual(campaign_emails.UNKNOWN_RESULT, record.reload().error)
+        with self.assertRaisesRegex(frappe.ValidationError, "cannot be retried"):
+            api.retry_failed_email(self.campaign, record.name)
+
+    def test_formal_methods_require_administrator_role(self):
+        for role in ("Teacher", "Guest"):
+            with patch.object(frappe, "get_roles", return_value=[role]):
+                for method in (api.send, api.email_delivery_status, api.cancel_pending_emails,
+                               api.retry_failed_email, api.set_family_subscription):
+                    with self.subTest(role=role, method=method.__name__), self.assertRaises(frappe.PermissionError):
+                        method()

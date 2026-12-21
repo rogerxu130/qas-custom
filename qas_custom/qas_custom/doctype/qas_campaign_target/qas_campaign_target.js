@@ -9,7 +9,7 @@
 
 		status(frm) {
 			if (frm.doc.status === "Declined") {
-				frappe.show_alert(__("If the parent asks to stop receiving all mass emails, update their unsubscribe setting in the Parent record."), 8);
+				frappe.show_alert(__("If the parent asks to stop promotional emails, use Unsubscribe from promotional emails on this target."), 8);
 			}
 		},
 	});
@@ -29,6 +29,21 @@
 			].filter(Boolean).join(" · ")).appendTo(item);
 		}
 		if (!context.siblings.length) siblings.text(__("No other targets in this family."));
+
+		const subscriptionAction = context.unsubscribed
+			? __("Allow promotional emails again")
+			: __("Unsubscribe from promotional emails");
+		frm.add_custom_button(subscriptionAction, () => {
+			const message = context.unsubscribed
+				? __("Allow future promotional emails for this family? Declined targets will keep their current status.")
+				: __("Unsubscribe this family from promotional emails and mark their eligible campaign targets Declined?");
+			frappe.confirm(message, async () => {
+				await qas_campaigns.call("set_family_subscription", {
+					target: docname, unsubscribe: context.unsubscribed ? 0 : 1,
+				});
+				await frm.reload_doc();
+			});
+		});
 
 		if (context.closed) {
 			frm.disable_save();

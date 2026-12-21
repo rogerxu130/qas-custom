@@ -226,6 +226,7 @@ doc_events = {
 
 scheduler_events = {
 	"cron": {
+		"* * * * *": ["qas_custom.services.campaign_emails.process_outbox"],
 		"*/5 * * * *": ["qas_custom.services.marketing_notifications.retry_pending"],
 		"*/15 * * * *": [
 			"qas_custom.tasks.teacher_session_completion_reminders.send_teacher_session_completion_reminders",

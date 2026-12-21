@@ -3,6 +3,7 @@
 import json
 import re
 from collections import Counter, defaultdict
+from datetime import timedelta
 from email.utils import formataddr
 from hashlib import sha256
 from html import escape
@@ -11,6 +12,8 @@ from smtplib import SMTPAuthenticationError
 import frappe
 from frappe import _
 from frappe.email.doctype.email_queue.email_queue import QueueBuilder, get_email_retry_limit
+from frappe.query_builder.functions import Count
+from frappe.sessions import get_csrf_token
 from frappe.utils import cint, get_url, now_datetime, validate_email_address
 
 from qas_custom.services import campaigns
@@ -26,6 +29,9 @@ FOOTERS = {
     "Chinese": ("如果您不想再收到这类邮件，请", "点这里退订", "。"),
 }
 DEFAULT_SENDER = "Queensland Art School"
+MAX_BATCH = 200
+MAX_IN_FLIGHT = 20
+UNKNOWN_RESULT = "Delivery result unknown. Check the sent mailbox before taking any further action."
 
 
 def _digest(*values):
@@ -103,13 +109,13 @@ def desk_options(campaign):
     }
 
 
-def _templates(campaign, selection):
+def _templates(campaign, selection, *, lock=False):
     templates = {}
     for language in LANGUAGES:
         name = selection.get(language)
         if not name:
             continue
-        template = frappe.get_doc(TEMPLATE, name)
+        template = frappe.get_doc(TEMPLATE, name, for_update=lock)
         template.check_permission("read")
         if (template.campaign, template.kind, template.language) != (campaign.name, "Initial", language):
             frappe.throw(_("Choose an Initial template for this campaign and language."))
@@ -165,13 +171,17 @@ def _prepared(campaign, account, template, context, email_type, url=None):
     }
 
 
-def _row(campaign, group, recipients, preferred, review_links, templates, account, email_type, history, footer_url):
+def _row(campaign, group, selected_ids, recipients, preferred, review_links, templates, account,
+         email_type, history, footer_url, resend):
     first = group[0]
     parents = sorted({target.parent_record for target in group},
                      key=lambda parent: ((recipients.get(parent)["parent_name"] or "").casefold(), parent or ""))
     parent = next((parent for parent in parents if parent), None)
     email = recipients.email(parent)
-    targets = [target for target in group if target.status not in campaigns.EXCLUDED_STATUSES]
+    targets = [
+        target for target in group if target.status not in campaigns.EXCLUDED_STATUSES
+        and (target.name in selected_ids or target.status == "Not sent")
+    ]
     if not targets:
         return None
     language = next((row.email_language for row in group if row.email_language in LANGUAGES), "English")
@@ -208,12 +218,20 @@ def _row(campaign, group, recipients, preferred, review_links, templates, accoun
     declined = any(target.status == "Declined" for target in group)
     if declined:
         warnings.append(_("A child in this family declined."))
-    if (email and email in history["active_emails"]
-            or any(target.last_email in history["active_ids"] for target in group)):
+    group_ids = {target.name for target in group}
+    if _matches_history(history["active"], email, group_ids):
         errors.append(_("A campaign email is already in progress."))
-    if (email and email in history["sent_emails"]
-            or any(target.status in campaigns.STEPS[1:] or target.last_email in history["sent_ids"] for target in group)):
-        errors.append(_("This family already received a campaign email."))
+    if _matches_history(history["failed"], email, group_ids):
+        errors.append(_("A previous attempt failed. Check delivery status before proceeding."))
+    already_sent = (
+        _matches_history(history["sent"], email, group_ids)
+        or any(target.status in campaigns.STEPS[1:] for target in group)
+    )
+    if already_sent:
+        if resend and not declined:
+            warnings.append(_("Previously sent. Select this row individually to resend."))
+        else:
+            errors.append(_("This family already received a campaign email."))
 
     template = templates.get(language)
     prepared = None
@@ -232,6 +250,10 @@ def _row(campaign, group, recipients, preferred, review_links, templates, accoun
     else:
         errors.append(_("Choose a {0} template.").format(_(language)))
 
+    statuses = {target.name: target.status for target in targets}
+    preview_hash = _digest(
+        email, statuses, parents, template.name, email_type, account.name, prepared,
+    ) if prepared and account else None
     return {
         "id": first.name, "targets": [row.name for row in targets], "family_targets": [row.name for row in group],
         "parent": parent, "parents": [identity for identity in parents if identity],
@@ -240,9 +262,11 @@ def _row(campaign, group, recipients, preferred, review_links, templates, accoun
         "classes": sorted({row.courses_text or row.course for row in targets if row.courses_text or row.course}),
         "enrolment": sorted({cint(row.is_current) for row in targets}),
         "warnings": list(dict.fromkeys(warnings)), "errors": list(dict.fromkeys(errors)),
-        "checked": not (errors or declined), "unsubscribed": unsubscribed,
+        "checked": not (errors or declined or already_sent), "unsubscribed": unsubscribed,
+        "already_sent": already_sent, "target_statuses": statuses, "preview_hash": preview_hash,
         "preview": prepared, "template": template.name if template else None,
         "tested_input": _test_hash(template, account, email_type) if template and account else None,
+        "tested_hash": template.tested_hash if template else None,
     }
 
 
@@ -252,26 +276,33 @@ def _values(doctype, names, fieldname):
     return dict(frappe.get_all(doctype, filters={"name": ("in", names)}, fields=["name", fieldname], as_list=True))
 
 
-def _history(campaign):
-    history = {key: set() for key in ("active_emails", "active_ids", "sent_emails", "sent_ids")}
-    for record in frappe.get_all(
-        EMAIL, filters={"campaign": campaign.name, "status": ("in", (*campaigns.IN_FLIGHT, "Sent"))},
-        fields=["name", "email", "status"],
-    ):
-        prefix = "sent" if record.status == "Sent" else "active"
-        history[f"{prefix}_emails"].add(record.email)
-        history[f"{prefix}_ids"].add(record.name)
+def _history(campaign, *, lock):
+    history = {status: (set(), set()) for status in ("active", "sent", "failed")}
+    records = frappe.db.get_values(
+        EMAIL, {"campaign": campaign.name, "status": ("in", (*campaigns.IN_FLIGHT, "Sent", "Failed"))},
+        ["email", "status", "targets_json"], as_dict=True, for_update=lock,
+    )
+    for record in records:
+        group = "active" if record.status in campaigns.IN_FLIGHT else record.status.lower()
+        emails, targets = history[group]
+        emails.add(record.email)
+        targets.update(frappe.parse_json(record.targets_json or "[]"))
     return history
 
 
-def review(campaign, batch=None, campus=None, email_type=None, templates=None, *, footer_url=None):
+def _matches_history(history_group, email, targets):
+    emails, history_targets = history_group
+    return email in emails or not history_targets.isdisjoint(targets)
+
+
+def review(campaign, batch=None, campus=None, email_type=None, templates=None, resend=0, *, footer_url=None, lock=False):
     if email_type and email_type not in _email_types(campaign):
         frappe.throw(_("This campaign does not allow that email type."))
     account = None
     problem = _sending_problem(campaign)
     if campaign.email_account:
         try:
-            account = _account(campaign.email_account)
+            account = _account(campaign.email_account, lock=lock)
         except frappe.ValidationError:
             frappe.clear_messages()
     if not problem and not account:
@@ -281,10 +312,13 @@ def review(campaign, batch=None, campus=None, email_type=None, templates=None, *
     if not batch:
         return {"rows": [], "problem": problem or _("Select a batch.")}
 
-    selected_templates = _templates(campaign, _as_dict(templates) if templates else {})
-    targets = campaigns._get_targets({"campaign": campaign.name})
+    selected_templates = _templates(campaign, _as_dict(templates) if templates else {}, lock=lock)
+    targets = frappe.db.get_values(
+        campaigns.TARGET, {"campaign": campaign.name}, campaigns.TARGET_FIELDS, as_dict=True, for_update=lock,
+    )
     recipients = campaigns.Recipients(row.parent_record for row in targets)
     seeds = [row for row in targets if row.batch == batch and (not campus or row.campus == campus)]
+    selected_ids = {row.name for row in seeds}
     targets = seeds + campaigns._siblings(seeds, targets, recipients)
     groups = defaultdict(list)
     for target in sorted(targets, key=lambda row: ((row.student_name or ""), row.name)):
@@ -295,9 +329,10 @@ def review(campaign, batch=None, campus=None, email_type=None, templates=None, *
         "Student": _values("Student", {row.student for row in targets if row.student}, "preferred_name"),
     }
     review_links = _values("Campus", {row.campus for row in targets if row.campus}, "google_review_url")
-    history = _history(campaign)
+    history = _history(campaign, lock=lock)
     rows = [
-        _row(campaign, group, recipients, preferred, review_links, selected_templates, account, email_type, history, footer_url)
+        _row(campaign, group, selected_ids, recipients, preferred, review_links, selected_templates, account,
+             email_type, history, footer_url, cint(resend))
         for group in groups.values()
     ]
     return {
@@ -319,7 +354,7 @@ def _save_preferred(doctype, name, value, original):
 
 def _selection(value):
     selection = _as_dict(value)
-    if selection.keys() - {"batch", "campus", "email_type", "templates"}:
+    if selection.keys() - {"batch", "campus", "email_type", "templates", "resend"}:
         frappe.throw(_("Invalid campaign email selection."))
     return selection
 
@@ -330,7 +365,7 @@ def edit_rows(campaign, selection, ids, field, value, student=None):
     ids = campaigns.parse_names(ids)
     if not ids or (field != "language" and len(ids) != 1):
         frappe.throw(_("Select rows to update."))
-    existing = {row["id"]: row for row in review(campaign, **selection)["rows"]}
+    existing = {row["id"]: row for row in review(campaign, **selection, lock=True)["rows"]}
     if set(ids) - existing.keys():
         frappe.throw(_("The roster changed. Refresh before editing."))
     for row_id in ids:
@@ -348,7 +383,7 @@ def edit_rows(campaign, selection, ids, field, value, student=None):
             frappe.db.set_value(campaigns.TARGET, {"name": ("in", row["family_targets"])}, "email_campus", value or None)
         else:
             frappe.throw(_("Invalid campaign email edit."))
-    return review(campaign, **selection)
+    return review(campaign, **selection, lock=True)
 
 
 class CampaignQueueBuilder(QueueBuilder):
@@ -359,9 +394,9 @@ class CampaignQueueBuilder(QueueBuilder):
 def _build_queue(account, email, prepared, *, reference_name=None):
     frappe.local.outgoing_email_account = {}
     builder = CampaignQueueBuilder(
-        recipients=[email], subject=prepared["subject"],
-        sender=formataddr((prepared["sender_name"], account.email_id)),
-        reply_to=account.email_id, message=prepared["body_html"], text_content=prepared["body_text"],
+        recipients=[email], subject=prepared.get("subject"),
+        sender=formataddr((prepared.get("sender_name"), account.email_id)),
+        reply_to=account.email_id, message=prepared.get("body_html"), text_content=prepared.get("body_text"),
         reference_doctype=EMAIL, reference_name=reference_name, add_unsubscribe_link=0,
     )
     queue = builder.process()
@@ -419,3 +454,359 @@ def send_test(campaign, selection, email, row_id=None):
 
 def unsubscribe_preview():
     frappe.respond_as_web_page(_("Test email"), _("This link belongs to a test email and changes no subscription."))
+
+
+def _validate_submitted_rows(rows):
+    if isinstance(rows, str):
+        rows = frappe.parse_json(rows)
+    if not isinstance(rows, list) or not 0 < len(rows) <= MAX_BATCH:
+        frappe.throw(_("Select between 1 and {0} email rows.").format(MAX_BATCH))
+    ids = set()
+    for row in rows:
+        if (not isinstance(row, dict) or not isinstance(row.get("id"), str)
+                or not isinstance(row.get("preview_hash"), str) or row["id"] in ids):
+            frappe.throw(_("Invalid email rows. Refresh the preview."))
+        ids.add(row["id"])
+    return rows
+
+
+def _body_with_unsubscribe(prepared, language, link):
+    old_html, old_text = _footer(language, "Promotional", None)
+    new_html, new_text = _footer(language, "Promotional", link)
+    ending = "</div></body></html>"
+    return (
+        prepared["body_html"].removesuffix(old_html + ending) + new_html + ending,
+        prepared["body_text"].removesuffix(old_text) + new_text,
+    )
+
+
+def _start_dispatch():
+    frappe.enqueue(process_outbox, enqueue_after_commit=True)
+
+
+def send(campaign, kind, email_type, selection, templates, rows, resend=0):
+    if kind != "Initial" or email_type not in _email_types(campaign):
+        frappe.throw(_("Select an email type available for this campaign."))
+    submitted = _validate_submitted_rows(rows)
+    selection = _as_dict(selection)
+    result = review(
+        campaign, selection.get("batch"), selection.get("campus"), email_type, templates, resend, lock=True,
+    )
+    if result["problem"]:
+        frappe.throw(result["problem"])
+    available = {row["id"]: row for row in result["rows"]}
+    approved = []
+    for item in submitted:
+        row = available.get(item["id"])
+        if not row or row["preview_hash"] != item["preview_hash"]:
+            frappe.throw(_("The roster or email changed. Refresh and review it before sending."))
+        if row["errors"]:
+            frappe.throw(_("An email is no longer eligible. Refresh the recipient list."))
+        if not row["tested_input"] or row["tested_input"] != row["tested_hash"]:
+            frappe.throw(_("Send a fresh test for every selected language before sending this batch."))
+        approved.append(row)
+
+    for row in approved:
+        prepared = row["preview"]
+        token = frappe.generate_hash(length=40) if email_type == "Promotional" else None
+        body_html, body_text = prepared["body_html"], prepared["body_text"]
+        if token:
+            body_html, body_text = _body_with_unsubscribe(
+                prepared, row["language"], get_url(f"{UNSUBSCRIBE_PATH}?token={token}"),
+            )
+        dedupe_key = _digest(campaign.name, kind, row["email"])
+        if row["already_sent"]:
+            dedupe_key = _digest(dedupe_key, frappe.generate_hash(length=16))
+        record = frappe.get_doc({
+            "doctype": EMAIL, "campaign": campaign.name, "kind": kind, "template": row["template"],
+            "email_account": campaign.email_account, "email_type": email_type, "status": "Pending",
+            "email": row["email"], "greeting_name": row["greeting"]["value"], "child_names": row["child_names"],
+            "language": row["language"], "targets_json": json.dumps(row["targets"]),
+            "parents_json": json.dumps(row["parents"]), "target_statuses_json": json.dumps(row["target_statuses"]),
+            "sender_name": prepared["sender_name"], "sender_email": prepared["sender_email"],
+            "subject": prepared["subject"], "body_html": body_html, "body_text": body_text,
+            "requested_by": frappe.session.user, "requested_at": now_datetime(),
+            "unsubscribe_token": token, "dedupe_key": dedupe_key,
+        })
+        record.flags.campaign_delivery = True
+        record.insert(ignore_permissions=True)
+        frappe.db.set_value(campaigns.TARGET, {"name": ("in", row["targets"])}, "last_email", record.name)
+    _start_dispatch()
+    return {"queued": len(approved)}
+
+
+def delivery_status(campaign):
+    counts = frappe._dict(Pending=0, Queued=0, Sent=0, Failed=0, Skipped=0, Cancelled=0)
+    for row in frappe.get_all(
+        EMAIL, filters={"campaign": campaign.name}, fields=["status", "count(name) as count"], group_by="status",
+    ):
+        counts[row.status] = row.count
+    failed = frappe.get_all(
+        EMAIL, filters={"campaign": campaign.name, "status": "Failed"},
+        fields=["name", "error"], order_by="requested_at desc", limit=200,
+    )
+    for row in failed:
+        row.retryable = row.error != UNKNOWN_RESULT
+    return {"counts": counts, "failed": failed}
+
+
+def cancel_pending(campaign):
+    names = frappe.db.get_values(
+        EMAIL, {"campaign": campaign.name, "status": "Pending"}, "name", pluck=True, for_update=True,
+    )
+    if names:
+        frappe.db.set_value(EMAIL, {"name": ("in", names)}, {
+            "status": "Cancelled", "dedupe_key": None, "error": None,
+        })
+    return {"cancelled": len(names)}
+
+
+def retry_failed(campaign, name):
+    record = frappe.get_doc(EMAIL, name, for_update=True)
+    if record.campaign != campaign.name or record.status != "Failed" or record.error == UNKNOWN_RESULT:
+        frappe.throw(_("This campaign email cannot be retried."))
+    problem = _sending_problem(campaign)
+    if problem:
+        frappe.throw(problem)
+    if record.email_queue and not frappe.db.exists("Email Queue", record.email_queue):
+        frappe.db.set_value(EMAIL, name, "error", UNKNOWN_RESULT)
+        return {"retried": False, "reason": _(UNKNOWN_RESULT)}
+    frappe.db.set_value(EMAIL, name, {"status": "Pending", "error": None})
+    _start_dispatch()
+    return {"retried": True}
+
+
+def _update_target_delivery(record, sent_at):
+    for name in frappe.parse_json(record.targets_json or "[]"):
+        if not frappe.db.exists(campaigns.TARGET, name):
+            continue
+        target = frappe.get_doc(campaigns.TARGET, name)
+        if target.status == "Not sent":
+            target.status = "Sent"
+            target.sent_date = sent_at.date()
+            target.sent_note = "Sent by system"
+            target.sent_template = record.template
+        elif not target.sent_date:
+            target.sent_date = sent_at.date()
+        else:
+            continue
+        target.flags.campaign_delivery = True
+        target.save(ignore_permissions=True)
+
+
+def _write_back(record):
+    queue = frappe.db.get_value(
+        "Email Queue", record.email_queue, ["status", "modified"], as_dict=True, for_update=True,
+    ) if record.email_queue else None
+    if not queue:
+        frappe.db.set_value(EMAIL, record.name, {"status": "Failed", "error": UNKNOWN_RESULT})
+    elif queue.status == "Error":
+        frappe.db.set_value(EMAIL, record.name, {"status": "Failed", "error": "The email server or Email Queue reported a failure."})
+    elif queue.status == "Sent":
+        _update_target_delivery(record, queue.modified)
+        frappe.db.set_value(EMAIL, record.name, {"status": "Sent", "sent_at": queue.modified, "error": None})
+
+
+def _live_problem(campaign, record):
+    if campaign.status != "Active":
+        return "Campaign is no longer Active."
+    if record.email_type not in _email_types(campaign):
+        return "This campaign no longer allows the selected email type."
+    expected = frappe.parse_json(record.target_statuses_json or "{}")
+    names = frappe.parse_json(record.targets_json or "[]")
+    live = frappe.db.get_values(
+        campaigns.TARGET, {"campaign": campaign.name, "name": ("in", names)},
+        ["name", "status", "parent_record"], as_dict=True, for_update=True,
+    )
+    if not names or expected != {row.name: row.status for row in live}:
+        return "A target changed status or was removed."
+    parents = set(frappe.parse_json(record.parents_json or "[]")) | {row.parent_record for row in live}
+    if not parents or None in parents:
+        return "A target no longer has a parent."
+    frappe.db.get_values("Parent", {"name": ("in", sorted(parents))}, "name", for_update=True)
+    recipients = campaigns.Recipients(parents)
+    for parent in parents:
+        if recipients.reason(parent, check_unsubscribe=False) or recipients.email(parent) != record.email:
+            return "A parent is inactive or the email address changed."
+        if record.email_type == "Promotional" and recipients.is_unsubscribed(parent):
+            return "Unsubscribed from promotional emails."
+    return None
+
+
+def _skip(record, reason):
+    frappe.db.set_value(EMAIL, record.name, {"status": "Skipped", "error": reason, "dedupe_key": None})
+
+
+def _queue_pending(campaign, record):
+    reason = _live_problem(campaign, record)
+    if reason:
+        _skip(record, reason)
+        return False
+    frappe.db.savepoint("campaign_build")
+    try:
+        account = _account(record.email_account, lock=True)
+        if account.email_id != record.sender_email or (account.always_use_account_name_as_sender_name
+                                                        and account.name != record.sender_name):
+            frappe.throw(_("The sender address or name changed."))
+        if record.email_queue:
+            queue = frappe.db.get_value(
+                "Email Queue", record.email_queue, ["name", "status", "email_account"], as_dict=True, for_update=True,
+            )
+            if not queue:
+                frappe.db.set_value(EMAIL, record.name, {"status": "Failed", "error": UNKNOWN_RESULT})
+                return False
+            if queue.status != "Error" or queue.email_account != account.name:
+                frappe.throw(_("The Email Queue entry cannot be retried."))
+            # Apply Frappe's subscription check even when reusing the original queue.
+            builder = CampaignQueueBuilder(recipients=[record.email], reference_doctype=EMAIL, reference_name=record.name)
+            if not builder.final_recipients():
+                _skip(record, "The address is blocked by Email Queue subscriptions.")
+                return False
+            frappe.db.set_value("Email Queue", queue.name, {"status": "Not Sent", "retry": 0, "error": None})
+        else:
+            queue = _build_queue(account, record.email, record, reference_name=record.name)
+            if not queue:
+                _skip(record, "The address is blocked by Email Queue subscriptions.")
+                return False
+        frappe.db.set_value(EMAIL, record.name, {"status": "Queued", "email_queue": queue.name, "error": None})
+    except Exception:
+        frappe.db.rollback(save_point="campaign_build")
+        frappe.clear_messages()
+        frappe.db.set_value(EMAIL, record.name, {"status": "Failed", "error": "The sender or Email Queue rejected this email."})
+        return False
+    return True
+
+
+def _queue_capacity():
+    queue = frappe.qb.DocType("Email Queue")
+    minute_ago = now_datetime() - timedelta(minutes=1)
+    count = frappe.qb.from_(queue).select(Count(queue.name)).where(
+        (queue.reference_doctype == EMAIL) & queue.reference_name.isnotnull() & (queue.reference_name != "")
+        & (queue.status.isin(("Not Sent", "Sending", "Partially Sent")) | (queue.creation >= minute_ago)
+           | ((queue.status == "Sent") & (queue.modified >= minute_ago)))
+    ).run()[0][0]
+    return max(0, MAX_IN_FLIGHT - count)
+
+
+def _process_record(row, expected_status):
+    campaign = frappe.get_doc(campaigns.CAMPAIGN, row.campaign, for_update=True)
+    record = frappe.get_doc(EMAIL, row.name, for_update=True)
+    if record.status != expected_status:
+        return False
+    if expected_status == "Queued":
+        _write_back(record)
+        return False
+    return _queue_pending(campaign, record)
+
+
+def process_outbox():
+    """Reconcile Frappe queue results and stage a bounded number of new emails."""
+    # The DB lock spans the intentional commits below, including when multiple workers run.
+    mutex = _digest(frappe.local.site, "qas_campaign_email_outbox")
+    if not frappe.db.sql("select get_lock(%s, 0)", mutex)[0][0]:
+        return
+    try:
+        for status in ("Queued", "Pending"):
+            if status == "Pending" and _mail_problem():
+                break
+            available = _queue_capacity() if status == "Pending" else None
+            rows = frappe.get_all(
+                EMAIL, filters={"status": status}, fields=["name", "campaign"],
+                order_by="requested_at asc, name asc", limit=MAX_BATCH if status == "Pending" else 0,
+            )
+            frappe.db.commit()
+            for row in rows:
+                if available == 0:
+                    break
+                try:
+                    queued = _process_record(row, status)
+                    frappe.db.commit()
+                    if queued:
+                        available -= 1
+                except Exception as error:
+                    frappe.db.rollback()
+                    frappe.log_error(
+                        title="Campaign outbox processing failed",
+                        message=f"{row.name}: {type(error).__name__}",
+                    )
+                    frappe.db.commit()
+    finally:
+        frappe.db.sql("select release_lock(%s)", mutex)
+
+
+def _family_opt_out(parents, targets, email):
+    if email:
+        frappe.db.set_value(EMAIL, {"email": email, "email_type": "Promotional", "status": "Pending"}, {
+            "status": "Cancelled", "dedupe_key": None, "error": "Unsubscribed from promotional emails.",
+        })
+    for parent in parents:
+        frappe.db.set_value("Parent", parent, "mass_email_unsubscribed", 1, update_modified=False)
+    for name in targets:
+        if not frappe.db.exists(campaigns.TARGET, name):
+            continue
+        target = frappe.get_doc(campaigns.TARGET, name, for_update=True)
+        if target.status in ("Not sent", "Sent"):
+            target.status = "Declined"
+            target.flags.campaign_delivery = True
+            target.save(ignore_permissions=True)
+
+
+def set_family_subscription(target, unsubscribe):
+    campaign = campaigns.campaign_doc(target.campaign, lock=True, permission="write")
+    others = campaigns._get_targets({"campaign": campaign.name})
+    recipients = campaigns.Recipients(row.parent_record for row in others)
+    family = [target, *campaigns._siblings([target], others, recipients)]
+    parents = sorted({row.parent_record for row in family if row.parent_record})
+    if cint(unsubscribe):
+        _family_opt_out(parents, [row.name for row in family], recipients.email(target.parent_record))
+    else:
+        for parent in parents:
+            frappe.db.set_value("Parent", parent, "mass_email_unsubscribed", 0, update_modified=False)
+
+
+def unsubscribe_request(token=None, test=None):
+    if cint(test):
+        unsubscribe_preview()
+        return
+    if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9]{40}", token):
+        _unsubscribe_invalid()
+        return
+    identity = frappe.db.get_value(
+        EMAIL, {"unsubscribe_token": token, "email_type": "Promotional"},
+        ["name", "campaign", "status", "unsubscribed_at"], as_dict=True,
+    )
+    eligible_statuses = ("Queued", "Sent", "Failed")
+    if not identity or (not identity.unsubscribed_at and identity.status not in eligible_statuses):
+        _unsubscribe_invalid()
+        return
+    if frappe.request.method == "POST":
+        frappe.get_doc(campaigns.CAMPAIGN, identity.campaign, for_update=True)
+        record = frappe.get_doc(EMAIL, identity.name, for_update=True)
+        if (record.unsubscribe_token != token or (
+            not record.unsubscribed_at and record.status not in eligible_statuses
+        )):
+            _unsubscribe_invalid()
+            return
+        if not record.unsubscribed_at:
+            _family_opt_out(
+                frappe.parse_json(record.parents_json or "[]"),
+                frappe.parse_json(record.targets_json or "[]"), record.email,
+            )
+            frappe.db.set_value(EMAIL, record.name, "unsubscribed_at", now_datetime())
+        frappe.respond_as_web_page(
+            _("Unsubscribed"), _("You are unsubscribed from promotional emails."), success=True,
+        )
+        return
+    form = (
+        f'<form action="{UNSUBSCRIBE_PATH}" method="post">'
+        f'<input type="hidden" name="token" value="{escape(token, quote=True)}">'
+        f'<input type="hidden" name="csrf_token" value="{escape(get_csrf_token() or "", quote=True)}">'
+        f'<button class="btn btn-primary" type="submit">{escape(_("Confirm unsubscribe"))}</button></form>'
+    )
+    frappe.respond_as_web_page(_("Unsubscribe from promotional emails"), form, primary_action=None)
+
+
+def _unsubscribe_invalid():
+    frappe.respond_as_web_page(
+        _("Unsubscribe from promotional emails"), _("This unsubscribe link is unavailable."), primary_action=None,
+    )

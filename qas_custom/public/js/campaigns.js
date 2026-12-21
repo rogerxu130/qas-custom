@@ -8,7 +8,7 @@ Object.assign(qas_campaigns, {
 
 	reasons: {
 		no_parent: __("No linked parent"),
-		unsubscribed: __("Parent unsubscribed from mass emails"),
+		unsubscribed: __("Parent unsubscribed from promotional emails"),
 		inactive: __("Inactive parent"),
 		invalid_email: __("No valid parent email"),
 		sending: __("A campaign email is already in progress"),

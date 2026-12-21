@@ -88,7 +88,7 @@
 			fields.push({
 				fieldname: "declined_help", fieldtype: "HTML", depends_on: 'eval:doc.status==="Declined"',
 				options: qas_campaigns.lines([
-					__("If the parent asks to stop receiving all mass emails, update their unsubscribe setting in the Parent record."),
+					__("If the parent asks to stop promotional emails, open the target and use Unsubscribe from promotional emails."),
 				]),
 			});
 		}

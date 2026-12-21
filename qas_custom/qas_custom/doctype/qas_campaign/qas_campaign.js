@@ -70,6 +70,7 @@
 				__("{0} end-of-term students: {1}", [term, count])
 			),
 			__("Already in the campaign: {0}", [preview.existing]),
+			__("Unsubscribed from promotional emails: {0} family email addresses", [preview.unsubscribed_emails]),
 			...qas_campaigns.exclusions(preview.exclusions),
 		];
 		if (!preview.to_add) {
