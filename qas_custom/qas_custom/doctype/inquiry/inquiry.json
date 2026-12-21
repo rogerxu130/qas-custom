@@ -31,6 +31,7 @@
   "submitted_trial_date",
   "requested_start_date",
   "special_needs",
+  "channel",
   "referral_source",
   "referral_detail",
   "referral_status",
@@ -41,6 +42,18 @@
   "referral_verified_at",
   "referral_reward_ledger",
   "preferred_course",
+  "marketing_source_section",
+  "gclid",
+  "gbraid",
+  "wbraid",
+  "fbclid",
+  "utm_source",
+  "utm_medium",
+  "utm_campaign",
+  "utm_term",
+  "utm_content",
+  "landing_page",
+  "first_referrer",
   "appointment_section",
   "course_session",
   "current_appointment_date",
@@ -209,6 +222,15 @@
    "read_only": 1
   },
   {
+   "fieldname": "channel",
+   "fieldtype": "Select",
+   "in_standard_filter": 1,
+   "label": "Channel",
+   "no_copy": 1,
+   "options": "\nGoogle Ads\nMeta Ads\nGoogle Maps / GBP\nAI\nOrganic search\nSocial (organic)\nOther referral\nDirect / unknown\nUnknown (before tracking)",
+   "read_only": 1
+  },
+  {
    "fieldname": "referral_source",
    "fieldtype": "Data",
    "label": "Referral Source"
@@ -271,6 +293,101 @@
    "fieldtype": "Link",
    "label": "Requested Course",
    "options": "Course",
+   "read_only": 1
+  },
+  {
+   "collapsible": 1,
+   "fieldname": "marketing_source_section",
+   "fieldtype": "Section Break",
+   "label": "Marketing source",
+   "no_copy": 1
+  },
+  {
+   "fieldname": "gclid",
+   "fieldtype": "Data",
+   "label": "GCLID",
+   "length": 200,
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "gbraid",
+   "fieldtype": "Data",
+   "label": "GBRAID",
+   "length": 200,
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "wbraid",
+   "fieldtype": "Data",
+   "label": "WBRAID",
+   "length": 200,
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "fbclid",
+   "fieldtype": "Data",
+   "label": "FBCLID",
+   "length": 200,
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "utm_source",
+   "fieldtype": "Data",
+   "label": "UTM Source",
+   "length": 200,
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "utm_medium",
+   "fieldtype": "Data",
+   "label": "UTM Medium",
+   "length": 200,
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "utm_campaign",
+   "fieldtype": "Data",
+   "label": "UTM Campaign",
+   "length": 200,
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "utm_term",
+   "fieldtype": "Data",
+   "label": "UTM Term",
+   "length": 200,
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "utm_content",
+   "fieldtype": "Data",
+   "label": "UTM Content",
+   "length": 200,
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "landing_page",
+   "fieldtype": "Data",
+   "label": "Landing Page",
+   "length": 200,
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "first_referrer",
+   "fieldtype": "Data",
+   "label": "First Referrer",
+   "length": 200,
+   "no_copy": 1,
    "read_only": 1
   },
   {

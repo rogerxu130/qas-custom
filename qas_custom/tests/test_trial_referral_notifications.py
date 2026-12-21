@@ -9,6 +9,7 @@ class TestTrialReferralNotifications(TestCase):
 		return {
 			"event_kind": event_kind,
 			"school_name": "Queensland Art School",
+			"recipient": {"first_name": "Test Referrer"},
 			"amount": 30,
 			"referred_parent_name": "Mia Chen",
 			"referred_student_name": "Ava Chen",

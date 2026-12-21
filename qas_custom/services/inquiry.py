@@ -2,13 +2,16 @@ from __future__ import annotations
 
 import json
 import re
+from contextlib import contextmanager, suppress
 from datetime import datetime, timedelta
+from hashlib import sha256
 from hmac import compare_digest
 
 import frappe
 from qas_custom.services.session_schedule import session_timeslot
 from frappe import _
 from frappe.utils import cint, flt, get_time, getdate, now_datetime
+from redis.exceptions import RedisError
 
 from qas_custom.services.billing_enrollment import (
 	convert_inquiry_to_full_term_core,
@@ -19,6 +22,7 @@ from qas_custom.modules.attendance.commands import (
 	ensure_trial_inquiry_attendance_entry,
 	remove_trial_inquiry_attendance_entries,
 )
+from qas_custom.modules.inquiry import attribution as trial_attribution
 from qas_custom.modules.notifications.commands import get_trial_class_reminder_summary, send_trial_class_reminder
 from qas_custom.services.trial_invoice import enqueue_trial_invoice_for_inquiry, get_trial_invoice_status
 from qas_custom.modules.trial_referrals import (
@@ -31,6 +35,7 @@ from qas_custom.services.class_attendance import get_student_session_attendance_
 from qas_custom.utils.environment import sendmail_or_skip
 
 
+TRIAL_FORM_ID = "5"
 INQUIRY_TYPES = {"Trial Lesson", "School Visit"}
 ADMIN_ROLES = {"System Manager", "School Admin"}
 NEEDS_REVIEW_STATUS = "Needs Review"
@@ -67,22 +72,135 @@ def create_inquiry_webhook_data(payload=None):
 	payload = _get_payload(payload)
 	_validate_webhook_token(payload)
 	normalized = _normalize_webhook_payload(payload)
-	external_submission_id = normalized.get("external_submission_id")
-	if not external_submission_id:
+	values = None
+	if normalized.get("inquiry_type") == "Trial Lesson":
+		values = trial_attribution.extract_attribution(payload, normalized.get("external_submission_id"))
+	return _create_trial_inquiry_once(normalized, trial_attribution.without_attribution(payload), values)
+
+
+def create_trial_form_webhook_data(payload=None):
+	submission_id = None
+	try:
+		payload = _get_payload(payload)
+		_validate_trial_form_webhook_token()
+		mapped = _map_trial_form_payload(payload)
+		submission_id = mapped["submission_id"]
+		normalized = _normalize_webhook_payload(mapped)
+		values = trial_attribution.extract_attribution(payload, submission_id)
+		return _create_trial_inquiry_once(normalized, mapped, values)
+	except Exception as exc:
+		trial_attribution.log_submission_error("Trial form webhook failed", submission_id, type(exc).__name__)
+		raise
+
+
+def _map_trial_form_payload(payload):
+	submission = payload.get("__submission") if isinstance(payload, dict) else None
+	if not isinstance(submission, dict):
+		frappe.throw(_("Trial form submission metadata is required."))
+	form_id = submission.get("form_id")
+	submission_id = submission.get("id")
+	if str(form_id) != TRIAL_FORM_ID or type(submission_id) not in (str, int) or not str(submission_id).strip():
+		frappe.throw(_("Trial form ID and submission ID are required."))
+
+	mapped = {
+		key: payload.get(key)
+		for key in (
+			"formname", "class_session", "trialclassdate", "parent_name", "student_name",
+			"student_dob", "email", "phone",
+		)
+	}
+	for key in ("specialrequest", "description", "referedbysomeone", "input_text_1"):
+		if key in payload:
+			mapped[key] = payload[key]
+	for key in ("serial_number", "created_at", "updated_at", "source_url"):
+		mapped[key] = submission.get(key)
+
+	special_needs = _normalize_scalar(payload.get("description")) or ""
+	if len(special_needs) > 500:
+		suffix = "… [truncated]"
+		special_needs = special_needs[:500 - len(suffix)] + suffix
+
+	mapped.update(
+		form_id=TRIAL_FORM_ID,
+		submission_id=str(submission_id).strip(),
+		submitted_at=submission.get("created_at"),
+		inquiry_type="Trial Lesson",
+		source="Fluent Form",
+		referral_source=payload.get("input_radio"),
+		referral_detail=payload.get("input_text_1"),
+		special_needs=special_needs,
+	)
+	return mapped
+
+
+@contextmanager
+def _submission_lock(key):
+	lock = None
+	acquired = False
+	try:
+		with suppress(RedisError):
+			digest = sha256(key.encode()).hexdigest()
+			lock = frappe.cache.lock(
+				f"qas-trial-intake:{frappe.local.site}:{digest}", timeout=60, blocking_timeout=10
+			)
+			acquired = lock.acquire()
+		yield
+	finally:
+		if acquired:
+			with suppress(RedisError):
+				lock.release()
+
+
+def _create_trial_inquiry_once(normalized, raw_payload, attribution):
+	"""Own the webhook transaction and commit before letting another delivery proceed."""
+	key = normalized.get("external_submission_id")
+	if not key:
 		frappe.throw(_("External submission ID is required."))
 
-	existing = _get_existing_webhook_inquiry(external_submission_id)
-	if existing:
-		return _build_webhook_response(existing, status="duplicate", duplicate=True)
-
-	normalized["skip_confirmation"] = True
-	normalized["require_bookable_session"] = True
-	normalized["raw_webhook_payload"] = payload
-	detail = create_inquiry_core(normalized, source=normalized.get("source") or "Webhook", actor=None, commit=False)
-	inquiry_id = (detail.get("inquiry") or {}).get("id")
+	normalized.update(skip_confirmation=True, require_bookable_session=True, raw_webhook_payload=raw_payload)
 	from qas_custom.services.marketing_notifications import record_webhook_trial
-	record_webhook_trial(inquiry_id)
+
+	with _submission_lock(key):
+		for attempt in range(2):
+			# The request may have opened a read snapshot before waiting for the lock.
+			frappe.db.rollback()
+			existing = _get_existing_webhook_inquiry(key)
+			if existing:
+				return _duplicate_trial_webhook_response(existing, key, attribution)
+			try:
+				detail = create_inquiry_core(
+					normalized, source=normalized.get("source") or "Webhook", actor=None,
+					commit=False, attribution=attribution,
+				)
+				inquiry_id = (detail.get("inquiry") or {}).get("id")
+				record_webhook_trial(inquiry_id)
+			except (frappe.UniqueValidationError, frappe.DuplicateEntryError, frappe.QueryDeadlockError):
+				frappe.db.rollback()
+				frappe.clear_messages()
+				existing = _get_existing_webhook_inquiry(key)
+				if existing:
+					return _duplicate_trial_webhook_response(existing, key, attribution)
+				if attempt:
+					raise
+			except Exception:
+				frappe.db.rollback()
+				raise
+			else:
+				frappe.db.commit()
+				break
+
 	return _build_webhook_response(inquiry_id, status="created", duplicate=False)
+
+
+def _duplicate_trial_webhook_response(inquiry, submission_id, attribution):
+	if attribution:
+		try:
+			trial_attribution.enrich_if_missing(inquiry, attribution)
+			frappe.db.commit()
+		except Exception:
+			frappe.db.rollback()
+			trial_attribution.log_submission_error("Trial attribution enrichment failed", submission_id)
+	return _build_webhook_response(inquiry, status="duplicate", duplicate=True)
 
 
 def create_school_visit_webhook_data(payload=None):
@@ -258,7 +376,7 @@ def add_inquiry_note_data(inquiry=None, note=None):
 	return add_inquiry_note_core(inquiry, note, actor=frappe.session.user)
 
 
-def create_inquiry_core(payload: dict, source="Manual", actor=None, commit=True):
+def create_inquiry_core(payload: dict, source="Manual", actor=None, commit=True, *, attribution=None):
 	payload = _normalize_inquiry_payload(payload)
 	inquiry_type = payload.get("inquiry_type")
 	if inquiry_type not in INQUIRY_TYPES:
@@ -290,7 +408,8 @@ def create_inquiry_core(payload: dict, source="Manual", actor=None, commit=True)
 	_set_if_field(inquiry_doc, "external_form_id", payload.get("form_id"))
 	_set_if_field(inquiry_doc, "external_serial_number", payload.get("serial_number"))
 	_set_if_field(inquiry_doc, "external_submitted_at", _parse_datetime_value(payload.get("submitted_at")))
-	_set_if_field(inquiry_doc, "source_url", payload.get("source_url"))
+	source_url = payload.get("source_url")
+	_set_if_field(inquiry_doc, "source_url", source_url[:140] if source_url else None)
 	_set_if_field(inquiry_doc, "raw_webhook_payload", _safe_json_dumps(payload.get("raw_webhook_payload")))
 	inquiry_doc.status = NEEDS_REVIEW_STATUS if is_referral else initial_status
 	inquiry_doc.campus = (
@@ -327,7 +446,10 @@ def create_inquiry_core(payload: dict, source="Manual", actor=None, commit=True)
 	_set_special_needs_on_inquiry(inquiry_doc, payload)
 	# A referring-family name is the authoritative claim. Keep the source value
 	# consistent for reporting instead of relying on a checkbox or marketing field.
-	inquiry_doc.referral_source = "Referral" if is_referral else payload.get("referral_source")
+	referral_source = payload.get("referral_source")
+	if referral_source and referral_source.casefold() == "chatgbt":
+		referral_source = "ChatGPT"
+	inquiry_doc.referral_source = "Referral" if is_referral else referral_source
 	inquiry_doc.referral_detail = payload.get("referral_detail")
 	if session_context:
 		_apply_session_to_inquiry(inquiry_doc, session_context)
@@ -351,6 +473,7 @@ def create_inquiry_core(payload: dict, source="Manual", actor=None, commit=True)
 	)
 	inquiry_doc.reminder_status = "Not Required"
 	inquiry_doc.flags.ignore_permissions = True
+	trial_attribution.apply_attribution(inquiry_doc, attribution)
 	inquiry_doc.insert()
 	_sync_student_special_needs(student, payload)
 	enqueue_trial_invoice_for_inquiry(inquiry_doc)
@@ -833,22 +956,61 @@ def _normalize_inquiry_type(value):
 	return value.title()
 
 
+def _validate_trial_form_webhook_token():
+	expected = frappe.conf.get("qas_trial_form_webhook_secret")
+	if not expected:
+		frappe.throw(_("Trial form webhook secret is not configured."), frappe.PermissionError)
+	request = getattr(frappe.local, "request", None)
+	token = request.headers.get("X-QAS-Webhook-Secret") if request else None
+	if not _webhook_tokens_match(token, expected):
+		frappe.throw(_("Invalid trial form webhook token."), frappe.PermissionError)
+
+
 def _validate_webhook_token(payload: dict):
 	expected = frappe.conf.get("qas_inquiry_webhook_secret") or frappe.conf.get("inquiry_webhook_secret")
-	if not expected:
+	previous = frappe.conf.get("qas_inquiry_webhook_secret_previous")
+	if not expected and not previous:
 		frappe.throw(_("Inquiry webhook secret is not configured."), frappe.PermissionError)
 
 	request = getattr(frappe.local, "request", None)
-	header_token = None
-	if request:
-		header_token = (
-			request.headers.get("X-QAS-Webhook-Secret")
-			or request.headers.get("X-QAS-Webhook-Token")
-			or request.headers.get("X-Inquiry-Webhook-Token")
-		)
+	headers = request.headers if request else {}
+	header_token = (
+		headers.get("X-QAS-Webhook-Secret")
+		or headers.get("X-QAS-Webhook-Token")
+		or headers.get("X-Inquiry-Webhook-Token")
+	)
 	token = header_token or payload.get("webhook_token") or payload.get("token")
-	if not token or not compare_digest(str(token), str(expected)):
-		frappe.throw(_("Invalid inquiry webhook token."), frappe.PermissionError)
+	if _webhook_tokens_match(token, expected):
+		return
+	if _webhook_tokens_match(token, previous):
+		_log_previous_webhook_token_use()
+		return
+	frappe.throw(_("Invalid inquiry webhook token."), frappe.PermissionError)
+
+
+def _webhook_tokens_match(token, expected):
+	return bool(token and expected and compare_digest(str(token).encode(), str(expected).encode()))
+
+
+def _log_previous_webhook_token_use():
+	request = getattr(frappe.local, "request", None)
+	path = request.path.rsplit("/", 1)[-1] if request else ""
+	command = (frappe.form_dict or {}).get("cmd") or path
+	entrypoint = str(command).rsplit(".", 1)[-1]
+	if entrypoint not in {
+		"inquiry_webhook_create", "school_visit_webhook_create",
+		"enrollment_webhook_create", "website_registration_create",
+	}:
+		entrypoint = "unknown"
+	timestamp = now_datetime()
+	with suppress(Exception):
+		key = frappe.cache.make_key(f"qas-inquiry-previous-secret:{entrypoint}:{timestamp.date()}")
+		if frappe.cache.set(key, "1", nx=True, ex=86400):
+			frappe.log_error(
+				title="Previous inquiry webhook secret used",
+				message=f"{entrypoint} at {timestamp.isoformat()}",
+				defer_insert=True,
+			)
 
 
 def _resolve_parent(payload: dict, inquiry_type: str | None = None):
