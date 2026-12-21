@@ -292,12 +292,41 @@ class TestCampaigns(FrappeTestCase):
         self.assertEqual((1, 1), (result["updated"], result["already_sent"]))
         self.assertEqual("Responded", alice.reload().status)
         self.assertEqual("Sent", ben.reload().status)
-        self.assertEqual(date.fromisoformat(nowdate()), ben.sent_date)
+        self.assertEqual(date.fromisoformat(campaigns.nowdate()), ben.sent_date)
         grouped = get_group_by_count(TARGET, frappe.as_json([
             [TARGET, "campaign", "=", self.campaign.name], [TARGET, "campus", "=", self.campus_a],
             [TARGET, "batch", "=", "1"],
         ]), "status")
         self.assertEqual({"Responded", "Sent"}, {item["name"] for item in grouped})
+
+    def test_external_sent_date_note_and_in_flight_skip(self):
+        self.seed_roster()
+        target = self.add(self.alice)
+        sibling = self.add(self.ben)
+        email_name = self.fixture(
+            "QAS Campaign Email", "In progress", campaign=self.campaign.name, status="Pending",
+            email=self.mail,
+        )
+        frappe.db.set_value(TARGET, sibling.name, "last_email", email_name)
+        result = api.bulk_update([target.name], "sent", sent_date="2082-12-20", sent_note="YAMM")
+        self.assertEqual(0, result["updated"])
+        self.assertEqual(["sending", "sending"], [item["reason"] for item in result["skipped"]])
+        frappe.db.set_value("QAS Campaign Email", email_name, "status", "Cancelled")
+        self.assertEqual(2, api.bulk_update(
+            [target.name], "sent", sent_date="2082-12-20", sent_note="YAMM",
+        )["updated"])
+        self.assertEqual(("2082-12-20", "YAMM"), (str(target.reload().sent_date), target.sent_note))
+        self.assertEqual(0, api.bulk_update([target.name], "sent", sent_note="Other")["updated"])
+        self.assertEqual(2, api.bulk_update(
+            [target.name], "sent", sent_date="2082-12-21", sent_note="Corrected", update_already_sent=1,
+        )["updated"])
+        self.assertEqual(("2082-12-21", "Corrected"), (str(sibling.reload().sent_date), sibling.sent_note))
+        with self.assertRaisesRegex(frappe.ValidationError, "later than today"):
+            api.bulk_update([target.name], "sent", sent_date="2082-12-23", update_already_sent=1)
+        target.reload().status = "Responded"
+        target.save()
+        api.bulk_update([target.name], "sent", sent_note="New", update_already_sent=1)
+        self.assertEqual("Corrected", target.reload().sent_note)
 
     def test_comment_lifecycle_and_sibling_context(self):
         alice, ben = self.add(self.alice), self.add(self.ben)

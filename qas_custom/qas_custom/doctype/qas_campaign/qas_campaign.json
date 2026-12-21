@@ -13,7 +13,9 @@
   "action_label",
   "has_incentive",
   "incentive_description",
-  "description"
+  "description",
+  "email_account",
+  "sender_name"
  ],
  "fields": [
   {
@@ -84,6 +86,20 @@
    "label": "Description",
    "fieldtype": "Text Editor",
    "description": "Do not put parent screenshots here. Attach them privately to the campaign target."
+  },
+  {
+   "fieldname": "email_account",
+   "label": "Email Account",
+   "fieldtype": "Link",
+   "options": "Email Account",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "sender_name",
+   "label": "Sender Name",
+   "fieldtype": "Data",
+   "default": "Queensland Art School"
   }
  ],
  "permissions": [

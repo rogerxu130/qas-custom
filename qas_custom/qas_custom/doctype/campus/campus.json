@@ -14,7 +14,8 @@
   "email",
   "phone",
   "address",
-  "notes"
+  "notes",
+  "google_review_url"
  ],
  "fields": [
   {
@@ -59,6 +60,11 @@
    "fieldname": "notes",
    "fieldtype": "Small Text",
    "label": "Notes"
+  },
+  {
+   "fieldname": "google_review_url",
+   "label": "Google Review Link",
+   "fieldtype": "Data"
   }
  ],
  "index_web_pages_for_search": 1,

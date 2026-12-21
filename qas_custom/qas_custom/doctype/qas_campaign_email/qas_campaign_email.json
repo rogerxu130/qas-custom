@@ -1,0 +1,231 @@
+{
+ "doctype": "DocType",
+ "name": "QAS Campaign Email",
+ "module": "QAS Custom",
+ "engine": "InnoDB",
+ "autoname": "QCE-.YYYY.-.#####",
+ "field_order": [
+  "campaign",
+  "kind",
+  "template",
+  "email_account",
+  "email_type",
+  "status",
+  "email",
+  "greeting_name",
+  "child_names",
+  "language",
+  "targets_json",
+  "subject",
+  "body_html",
+  "body_text",
+  "email_queue",
+  "error",
+  "requested_by",
+  "requested_at",
+  "sent_at",
+  "unsubscribed_at",
+  "unsubscribe_token",
+  "dedupe_key"
+ ],
+ "fields": [
+  {
+   "fieldname": "campaign",
+   "label": "Campaign",
+   "fieldtype": "Link",
+   "options": "QAS Campaign",
+   "reqd": 1,
+   "search_index": 1,
+   "in_standard_filter": 1,
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "kind",
+   "label": "Kind",
+   "fieldtype": "Select",
+   "options": "Initial\nReminder",
+   "reqd": 1,
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "template",
+   "label": "Template",
+   "fieldtype": "Link",
+   "options": "QAS Campaign Email Template",
+   "reqd": 1,
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "email_account",
+   "label": "Email Account",
+   "fieldtype": "Link",
+   "options": "Email Account",
+   "reqd": 1,
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "email_type",
+   "label": "Email Type",
+   "fieldtype": "Select",
+   "options": "Promotional\nNon-promotional",
+   "reqd": 1,
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "status",
+   "label": "Status",
+   "fieldtype": "Select",
+   "options": "Pending\nQueued\nSent\nFailed\nSkipped\nCancelled",
+   "reqd": 1,
+   "in_list_view": 1,
+   "search_index": 1,
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "email",
+   "label": "Email",
+   "fieldtype": "Data",
+   "reqd": 1,
+   "search_index": 1,
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "greeting_name",
+   "label": "Greeting Name",
+   "fieldtype": "Data",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "child_names",
+   "label": "Child Names",
+   "fieldtype": "Small Text",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "language",
+   "label": "Language",
+   "fieldtype": "Select",
+   "options": "English\nChinese",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "targets_json",
+   "label": "Targets Json",
+   "fieldtype": "JSON",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "subject",
+   "label": "Subject",
+   "fieldtype": "Small Text",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "body_html",
+   "label": "Body Html",
+   "fieldtype": "Long Text",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "body_text",
+   "label": "Body Text",
+   "fieldtype": "Long Text",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "email_queue",
+   "label": "Email Queue",
+   "fieldtype": "Data",
+   "search_index": 1,
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "error",
+   "label": "Error",
+   "fieldtype": "Small Text",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "requested_by",
+   "label": "Requested By",
+   "fieldtype": "Link",
+   "options": "User",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "requested_at",
+   "label": "Requested At",
+   "fieldtype": "Datetime",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "sent_at",
+   "label": "Sent At",
+   "fieldtype": "Datetime",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "unsubscribed_at",
+   "label": "Unsubscribed At",
+   "fieldtype": "Datetime",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "unsubscribe_token",
+   "label": "Unsubscribe Token",
+   "fieldtype": "Data",
+   "unique": 1,
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "dedupe_key",
+   "label": "Dedupe Key",
+   "fieldtype": "Data",
+   "unique": 1,
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1
+  }
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1,
+   "report": 1,
+   "export": 1,
+   "share": 1,
+   "email": 1,
+   "print": 1,
+   "import": 1
+  },
+  {
+   "role": "School Admin",
+   "read": 1
+  }
+ ]
+}

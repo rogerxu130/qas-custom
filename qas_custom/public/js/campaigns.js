@@ -11,6 +11,7 @@ Object.assign(qas_campaigns, {
 		unsubscribed: __("Parent unsubscribed from mass emails"),
 		inactive: __("Inactive parent"),
 		invalid_email: __("No valid parent email"),
+		sending: __("A campaign email is already in progress"),
 		excluded_status: __("Declined or not eligible"),
 	},
 

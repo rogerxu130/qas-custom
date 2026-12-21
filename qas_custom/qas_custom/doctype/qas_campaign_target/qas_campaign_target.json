@@ -22,6 +22,11 @@
   "selected_terms",
   "dates_section",
   "sent_date",
+  "email_language",
+  "email_campus",
+  "sent_note",
+  "sent_template",
+  "last_email",
   "reminder_date",
   "responded_date",
   "incentive_ready_date",
@@ -166,6 +171,40 @@
    "fieldname": "sent_date",
    "label": "Sent Date",
    "fieldtype": "Date"
+  },
+  {
+   "fieldname": "email_language",
+   "label": "Email Language",
+   "fieldtype": "Select",
+   "options": "English\nChinese",
+   "default": "English"
+  },
+  {
+   "fieldname": "email_campus",
+   "label": "Email Campus",
+   "fieldtype": "Link",
+   "options": "Campus"
+  },
+  {
+   "fieldname": "sent_note",
+   "label": "Sent Note",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "sent_template",
+   "label": "Sent Template",
+   "fieldtype": "Link",
+   "options": "QAS Campaign Email Template",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "last_email",
+   "label": "Last Email",
+   "fieldtype": "Link",
+   "options": "QAS Campaign Email",
+   "read_only": 1,
+   "no_copy": 1
   },
   {
    "fieldname": "reminder_date",

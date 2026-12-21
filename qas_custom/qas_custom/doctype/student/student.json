@@ -10,6 +10,7 @@
  "field_order": [
   "detail_section",
   "student_name",
+  "preferred_name",
   "guardian",
   "status",
   "date_of_birth",
@@ -28,6 +29,11 @@
    "in_list_view": 1,
    "label": "Student Name",
    "reqd": 1
+  },
+  {
+   "fieldname": "preferred_name",
+   "label": "Preferred Name",
+   "fieldtype": "Data"
   },
   {
    "fieldname": "guardian",

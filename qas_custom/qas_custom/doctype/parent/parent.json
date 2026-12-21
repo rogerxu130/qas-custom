@@ -9,6 +9,7 @@
  "engine": "InnoDB",
  "field_order": [
   "parent_name",
+  "preferred_name",
   "linked_user",
   "status",
   "mass_email_unsubscribed",
@@ -23,6 +24,11 @@
    "in_list_view": 1,
    "label": "Name",
    "reqd": 1
+  },
+  {
+   "fieldname": "preferred_name",
+   "label": "Preferred Name",
+   "fieldtype": "Data"
   },
   {
    "fieldname": "linked_user",
@@ -48,7 +54,7 @@
    "description": "Stops announcements, workshops, and deal emails only.",
    "fieldname": "mass_email_unsubscribed",
    "fieldtype": "Check",
-   "label": "Unsubscribed from mass emails"
+   "label": "Unsubscribed from promotional emails"
   },
   {
    "fieldname": "mobile_number",

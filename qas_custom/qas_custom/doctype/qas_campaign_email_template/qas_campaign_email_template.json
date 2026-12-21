@@ -1,0 +1,109 @@
+{
+ "doctype": "DocType",
+ "name": "QAS Campaign Email Template",
+ "module": "QAS Custom",
+ "engine": "InnoDB",
+ "autoname": "QCET-.#####",
+ "field_order": [
+  "title",
+  "campaign",
+  "kind",
+  "language",
+  "subject",
+  "body",
+  "tested_hash",
+  "last_tested_on",
+  "last_tested_to"
+ ],
+ "fields": [
+  {
+   "fieldname": "title",
+   "label": "Title",
+   "fieldtype": "Data",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "campaign",
+   "label": "Campaign",
+   "fieldtype": "Link",
+   "options": "QAS Campaign",
+   "reqd": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "kind",
+   "label": "Kind",
+   "fieldtype": "Select",
+   "options": "Initial\nReminder",
+   "default": "Initial",
+   "reqd": 1
+  },
+  {
+   "fieldname": "language",
+   "label": "Language",
+   "fieldtype": "Select",
+   "options": "English\nChinese",
+   "reqd": 1,
+   "default": "English"
+  },
+  {
+   "fieldname": "subject",
+   "label": "Subject",
+   "fieldtype": "Small Text",
+   "reqd": 1
+  },
+  {
+   "fieldname": "body",
+   "label": "Body",
+   "fieldtype": "Markdown Editor",
+   "reqd": 1
+  },
+  {
+   "fieldname": "tested_hash",
+   "label": "Tested Hash",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "last_tested_on",
+   "label": "Last Tested On",
+   "fieldtype": "Datetime",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "last_tested_to",
+   "label": "Last Tested To",
+   "fieldtype": "Data",
+   "read_only": 1,
+   "no_copy": 1
+  }
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1,
+   "report": 1,
+   "export": 1,
+   "share": 1,
+   "email": 1,
+   "print": 1,
+   "import": 1
+  },
+  {
+   "role": "School Admin",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1
+  }
+ ],
+ "track_changes": 1,
+ "title_field": "title"
+}

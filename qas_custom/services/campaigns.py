@@ -17,6 +17,8 @@ from qas_custom.services.parent_emails import _parent_recipient, _safe_csv_value
 
 CAMPAIGN = "QAS Campaign"
 TARGET = "QAS Campaign Target"
+CAMPAIGN_EMAIL = "QAS Campaign Email"
+IN_FLIGHT = ("Pending", "Queued")
 STEPS = ("Not sent", "Sent", "Responded", "Incentive ready", "Incentive delivered")
 EXCLUDED_STATUSES = ("Declined", "Not eligible")
 REASONS = ("no_parent", "unsubscribed", "inactive", "invalid_email", "excluded_status")
@@ -30,7 +32,7 @@ REASON_LABELS = {
 TARGET_FIELDS = (
     "name", "campaign", "student", "student_name", "parent_record", "parent_name",
     "campus", "course", "courses_text", "batch", "status", "status_label", "is_current",
-    "latest_comment",
+    "latest_comment", "last_email", "email_language", "email_campus",
 )
 SNAPSHOT_FIELDS = (
     "student_name", "parent_name", "campus", "course", "courses_text",
@@ -342,8 +344,10 @@ def _selection(campaign, selected, operation):
     others = _get_targets({"campaign": campaign.name})
     recipients = Recipients(row.parent_record for row in others)
     siblings = _siblings(selected, others, recipients)
-    if operation in ("export", "sent"):
+    if operation == "export":
         siblings = [row for row in siblings if row.status == "Not sent"]
+    if operation == "sent":
+        siblings = [row for row in siblings if row.status in ("Not sent", "Sent")]
     return siblings, recipients
 
 
@@ -393,7 +397,8 @@ def _batch_update(rows, values, recipients=None):
             frappe.throw(_("You cannot update target {0}.").format(row.name), frappe.PermissionError)
 
 
-def bulk_update(names, operation, batch=None, status=None, include_siblings=1):
+def bulk_update(names, operation, batch=None, status=None, include_siblings=1,
+                sent_date=None, sent_note=None, update_already_sent=0):
     campaign_name, _selected = _targets(names)
     campaign = campaign_doc(campaign_name, lock=True, permission="write")
     require_open(campaign)
@@ -413,7 +418,8 @@ def bulk_update(names, operation, batch=None, status=None, include_siblings=1):
         recipients = Recipients(row.parent_record for row in all_rows)
         if cint(include_siblings):
             siblings = _siblings(selected, all_rows, recipients)
-            selected += [row for row in siblings if operation == "batch" or row.status == "Not sent"]
+            statuses = ("Not sent", "Sent") if cint(update_already_sent) else ("Not sent",)
+            selected += [row for row in siblings if operation == "batch" or row.status in statuses]
 
     if operation == "batch":
         _batch_update(selected, {"batch": (batch or "").strip() or None})
@@ -424,12 +430,31 @@ def bulk_update(names, operation, batch=None, status=None, include_siblings=1):
         _batch_update(selected, {"status": status})
         return {"updated": len(selected)}
 
-    pending = [row for row in selected if row.status == "Not sent"]
-    skipped = [{"target": row.name, "student_name": row.student_name, "reason": recipients.reason(row.parent_record)}
-               for row in pending if recipients.reason(row.parent_record)]
-    to_send = [row for row in pending if not recipients.reason(row.parent_record)]
-    _batch_update(to_send, {"status": "Sent"}, recipients)
-    return {"updated": len(to_send), "already_sent": len(selected) - len(pending), "skipped": skipped}
+    today = getdate(nowdate())
+    sent_date = getdate(sent_date) if sent_date else today
+    if sent_date > today:
+        frappe.throw(_("Sent date cannot be later than today."))
+    statuses = ("Not sent", "Sent") if cint(update_already_sent) else ("Not sent",)
+    candidates = [row for row in selected if row.status in statuses]
+    in_flight = frappe.db.get_values(
+        CAMPAIGN_EMAIL, {"campaign": campaign.name, "status": ("in", IN_FLIGHT)},
+        ["name", "email"], as_dict=True, for_update=True,
+    )
+    active_names = {row.name for row in in_flight}
+    active_emails = {row.email for row in in_flight}
+    to_update, skipped = [], []
+    for row in candidates:
+        reason = recipients.reason(row.parent_record)
+        if row.last_email in active_names or recipients.email(row.parent_record) in active_emails:
+            reason = "sending"
+        if reason:
+            skipped.append({"target": row.name, "student_name": row.student_name, "reason": reason})
+        else:
+            to_update.append(row)
+    _batch_update(to_update, {
+        "status": "Sent", "sent_date": sent_date, "sent_note": (sent_note or "").strip() or None,
+    }, recipients)
+    return {"updated": len(to_update), "already_sent": len(selected) - len(candidates), "skipped": skipped}
 
 
 def batch_options(campaign):

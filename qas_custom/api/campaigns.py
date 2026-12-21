@@ -54,9 +54,11 @@ def selection_summary(names=None, operation=None):
 
 
 @frappe.whitelist(methods=["POST"])
-def bulk_update(names=None, operation=None, batch=None, status=None, include_siblings=1):
+def bulk_update(names=None, operation=None, batch=None, status=None, include_siblings=1,
+                sent_date=None, sent_note=None, update_already_sent=0):
     campaigns.require_admin()
-    return campaigns.bulk_update(names, operation, batch, status, include_siblings)
+    return campaigns.bulk_update(names, operation, batch, status, include_siblings,
+                                 sent_date, sent_note, update_already_sent)
 
 
 @frappe.whitelist(methods=["GET", "POST"])

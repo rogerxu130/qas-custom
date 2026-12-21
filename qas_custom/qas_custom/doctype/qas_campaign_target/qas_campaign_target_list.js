@@ -73,6 +73,13 @@
 				description: __("Leave blank to remove the batch."),
 			});
 		}
+		if (operation === "sent") {
+			fields.push(
+				{ fieldname: "sent_date", label: __("Sent date"), fieldtype: "Date", default: frappe.datetime.get_today(), reqd: 1 },
+				{ fieldname: "sent_note", label: __("Note"), fieldtype: "Data" },
+				{ fieldname: "update_already_sent", label: __("Also update targets already marked Sent"), fieldtype: "Check" },
+			);
+		}
 		if (operation === "status") {
 			fields.push({
 				fieldname: "status", label: __("Status"), fieldtype: "Select",
