@@ -9,6 +9,7 @@
 				frappe.route_options = { campaign: frm.doc.name };
 				frappe.set_route("List", "QAS Campaign Target");
 			});
+			frm.add_custom_button(__("Send emails"), () => frappe.set_route("qas-campaign-send", frm.doc.name));
 			frm.add_custom_button(__("Export batch"), () => frappe.require(assets, () => exportBatch(frm)));
 
 			if (frm.doc.status !== "Closed") {

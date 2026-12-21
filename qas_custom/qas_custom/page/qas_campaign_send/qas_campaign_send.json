@@ -1,0 +1,13 @@
+{
+ "doctype": "Page",
+ "name": "qas-campaign-send",
+ "page_name": "qas-campaign-send",
+ "title": "Send campaign emails",
+ "module": "QAS Custom",
+ "standard": "Yes",
+ "system_page": 0,
+ "roles": [
+  {"role": "School Admin"},
+  {"role": "System Manager"}
+ ]
+}

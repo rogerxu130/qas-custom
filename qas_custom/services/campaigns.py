@@ -177,18 +177,21 @@ class Recipients:
     def email(self, parent):
         return _email(self.get(parent))
 
-    def reason(self, parent):
+    def is_unsubscribed(self, parent):
+        recipient = self.get(parent)
+        return (recipient.get("reason") == "Parent unsubscribed from mass emails."
+                or bool(self.unsubscribed.intersection(recipient["addresses"])))
+
+    def reason(self, parent, *, check_unsubscribe=True):
         recipient = self.get(parent)
         raw_reason = recipient.get("reason")
         if raw_reason == "Parent record was not found.":
             return "no_parent"
-        if raw_reason == "Parent unsubscribed from mass emails." or self.unsubscribed.intersection(
-            recipient["addresses"]
-        ):
+        if check_unsubscribe and self.is_unsubscribed(parent):
             return "unsubscribed"
         if raw_reason == "Parent is inactive.":
             return "inactive"
-        if not recipient["eligible"] or not self.email(parent):
+        if not self.email(parent):
             return "invalid_email"
         return None
 

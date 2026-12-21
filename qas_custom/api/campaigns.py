@@ -2,7 +2,7 @@
 
 import frappe
 
-from qas_custom.services import campaigns
+from qas_custom.services import campaign_emails, campaigns
 
 
 @frappe.whitelist(methods=["GET", "POST"])
@@ -88,3 +88,42 @@ def record_response(target=None, confirm_without_screenshots=0):
     campaigns.require_admin()
     files = frappe.request.files.getlist("screenshots") if frappe.request else []
     return campaigns.record_response(target, files, confirm_without_screenshots)
+
+
+@frappe.whitelist(methods=["GET", "POST"])
+def email_options(campaign=None):
+    campaigns.require_admin()
+    return campaign_emails.desk_options(campaigns.campaign_doc(campaign))
+
+
+@frappe.whitelist(methods=["POST"])
+def select_email_account(campaign=None, account=None):
+    campaigns.require_admin()
+    return campaign_emails.select_account(campaigns.campaign_doc(campaign, lock=True, permission="write"), account)
+
+
+@frappe.whitelist(methods=["POST"])
+def email_review(campaign=None, batch=None, campus=None, email_type=None, templates=None):
+    campaigns.require_admin()
+    return campaign_emails.review(campaigns.campaign_doc(campaign), batch, campus, email_type, templates)
+
+
+@frappe.whitelist(methods=["POST"])
+def edit_email_rows(campaign=None, selection=None, ids=None, field=None, value=None, student=None):
+    campaigns.require_admin()
+    return campaign_emails.edit_rows(
+        campaigns.campaign_doc(campaign, lock=True, permission="write"), selection, ids, field, value, student,
+    )
+
+
+@frappe.whitelist(methods=["POST"])
+def send_test_email(campaign=None, selection=None, email=None, row_id=None):
+    campaigns.require_admin()
+    return campaign_emails.send_test(
+        campaigns.campaign_doc(campaign, permission="write"), selection, email, row_id,
+    )
+
+
+@frappe.whitelist(allow_guest=True, methods=["GET", "POST"])
+def unsubscribe(test=None):
+    campaign_emails.unsubscribe_preview()
