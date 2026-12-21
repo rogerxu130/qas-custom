@@ -462,9 +462,15 @@ def bulk_update(names, operation, batch=None, status=None, include_siblings=1,
             skipped.append({"target": row.name, "student_name": row.student_name, "reason": reason})
         else:
             to_update.append(row)
-    _batch_update(to_update, {
-        "status": "Sent", "sent_date": sent_date, "sent_note": (sent_note or "").strip() or None,
-    }, recipients)
+    sent_values = {"status": "Sent", "sent_date": sent_date}
+    note = (sent_note or "").strip()
+    if note:
+        _batch_update(to_update, {**sent_values, "sent_note": note}, recipients)
+    else:
+        _batch_update([row for row in to_update if row.status == "Sent"], sent_values, recipients)
+        _batch_update(
+            [row for row in to_update if row.status == "Not sent"], {**sent_values, "sent_note": None}, recipients,
+        )
     return {"updated": len(to_update), "already_sent": len(selected) - len(candidates), "skipped": skipped}
 
 

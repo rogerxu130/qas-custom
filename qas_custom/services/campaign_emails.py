@@ -18,6 +18,7 @@ from frappe.utils import cint, get_url, now_datetime, validate_email_address
 
 from qas_custom.services import campaigns
 from qas_custom.services.campaign_email_templates import LETTERS, first_word, join_children, preferred_name, render_template
+from qas_custom.utils.environment import email_block_reason, outbound_email_enabled
 
 EMAIL = campaigns.CAMPAIGN_EMAIL
 TEMPLATE = "QAS Campaign Email Template"
@@ -59,8 +60,8 @@ def _sending_problem(campaign):
 
 
 def _mail_problem():
-    if cint(frappe.conf.get("campaign_email_disabled")):
-        return _("Campaign email sending is disabled on this site.")
+    if not outbound_email_enabled():
+        return email_block_reason()
     if frappe.are_emails_muted():
         return _("System emails are muted.")
     if cint(frappe.db.get_default("suspend_email_queue")):
@@ -701,6 +702,8 @@ def _process_record(row, expected_status):
 
 def process_outbox():
     """Reconcile Frappe queue results and stage a bounded number of new emails."""
+    if not outbound_email_enabled():
+        return
     # The DB lock spans the intentional commits below, including when multiple workers run.
     mutex = _digest(frappe.local.site, "qas_campaign_email_outbox")
     if not frappe.db.sql("select get_lock(%s, 0)", mutex)[0][0]:

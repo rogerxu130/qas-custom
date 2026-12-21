@@ -328,6 +328,19 @@ class TestCampaigns(FrappeTestCase):
         api.bulk_update([target.name], "sent", sent_note="New", update_already_sent=1)
         self.assertEqual("Corrected", target.reload().sent_note)
 
+    def test_blank_sent_note_preserves_each_already_sent_siblings_note(self):
+        self.seed_roster()
+        target = self.add(self.alice)
+        sibling = self.add(self.ben)
+        api.bulk_update([target.name], "sent", include_siblings=0, sent_note="YAMM")
+        api.bulk_update([sibling.name], "sent", include_siblings=0, sent_note="Manual follow-up")
+        result = api.bulk_update(
+            [target.name], "sent", sent_date="2082-12-20", sent_note="  ", update_already_sent=1,
+        )
+        self.assertEqual(2, result["updated"])
+        self.assertEqual(("2082-12-20", "YAMM"), (str(target.reload().sent_date), target.sent_note))
+        self.assertEqual(("2082-12-20", "Manual follow-up"), (str(sibling.reload().sent_date), sibling.sent_note))
+
     def test_comment_lifecycle_and_sibling_context(self):
         alice, ben = self.add(self.alice), self.add(self.ben)
         original_modified = ben.modified

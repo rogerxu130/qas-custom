@@ -28,7 +28,7 @@
 			const version = ++this.version;
 			this.campaign = campaign;
 			clearTimeout(this.deliveryTimer);
-			this.selected = new Map();
+			this.selectionOverrides = new Map();
 			this.rowId = null;
 			this.rows = [];
 			this.main.empty();
@@ -43,10 +43,11 @@
 			this.page.set_title(__("Send emails · {0}", [campaign]));
 			this.page.set_secondary_action(__("Campaign"), () => frappe.set_route("Form", "QAS Campaign", campaign));
 			this.config = $("<div class='row mt-3'></div>").appendTo(this.main);
-			const refresh = () => this.loadRows(true);
+			const refresh = () => this.loadRows();
+			const changeScope = () => this.loadRows(true);
 			this.emailType = this.select(this.config, __("Email type"), options.email_types, refresh);
-			this.batch = this.select(this.config, __("Batch"), options.batches, refresh);
-			this.campus = this.select(this.config, __("Campus"), options.campuses, refresh, __("All campuses"));
+			this.batch = this.select(this.config, __("Batch"), options.batches, changeScope);
+			this.campus = this.select(this.config, __("Campus"), options.campuses, changeScope, __("All campuses"));
 			this.templates = Object.fromEntries(languages.map((language) => [
 				language,
 				this.select(this.config, __("{0} template", [__(language)]),
@@ -64,7 +65,7 @@
 						throw error;
 					} finally {
 						this.setBusy(false);
-						await this.loadRows(true);
+						await this.loadRows();
 					}
 				});
 			this.account.val(options.account || "");
@@ -77,7 +78,7 @@
 			filter.append(document.createTextNode(__("Only rows to check")));
 			const resendLabel = $("<label class='mr-3 mb-0'></label>").appendTo(toolbar);
 			this.resend = $("<input type='checkbox' class='mr-2'>").appendTo(resendLabel)
-				.on("change", () => this.loadRows(true));
+				.on("change", refresh);
 			resendLabel.append(document.createTextNode(__("Allow resend")));
 			$("<button type='button' class='btn btn-default mr-2'></button>")
 				.text(__("Refresh roster")).appendTo(toolbar).on("click", () => this.loadRows());
@@ -99,7 +100,7 @@
 			this.columns = $("<div class='row'></div>").appendTo(this.main);
 			this.tableArea = $("<div class='col-lg-8' style='overflow:auto'></div>").appendTo(this.columns);
 			this.previewArea = $("<div class='col-lg-4'></div>").appendTo(this.columns);
-			await this.loadRows(true);
+			await this.loadRows();
 			this.pollDelivery();
 		}
 
@@ -149,17 +150,22 @@
 			this.rows = result.rows;
 			this.blocked = result.problem;
 			this.problem.text(result.problem);
-			if (reset) this.selected.clear();
+			if (reset) this.selectionOverrides.clear();
 			for (const row of this.rows) {
-				if (!this.selected.has(row.id)) this.selected.set(row.id, row.checked);
-				if (row.errors.length) this.selected.set(row.id, false);
+				if (row.errors.length && this.selectionOverrides.get(row.id) === true) {
+					this.selectionOverrides.delete(row.id);
+				}
 			}
 			if (!this.rows.some((row) => row.id === this.rowId)) this.rowId = null;
 			this.renderRows();
 		}
 
+		isChecked(row) {
+			return !row.errors.length && (this.selectionOverrides.get(row.id) ?? row.checked);
+		}
+
 		checked() {
-			return this.rows.filter((row) => this.selected.get(row.id) && !row.errors.length);
+			return this.rows.filter((row) => this.isChecked(row));
 		}
 
 		updateButtons() {
@@ -219,9 +225,10 @@
 			const cell = () => $("<td></td>").appendTo(tr);
 			const toggle = cell();
 			$("<input type='checkbox'>").attr("aria-label", __("Select email for {0}", [row.greeting.original]))
-				.prop({ checked: Boolean(this.selected.get(row.id)), disabled: Boolean(row.errors.length) })
+				.prop({ checked: this.isChecked(row), disabled: Boolean(row.errors.length) })
 				.appendTo(toggle).on("change", (event) => {
-					this.selected.set(row.id, event.target.checked);
+					if (event.target.checked && row.checked) this.selectionOverrides.delete(row.id);
+					else this.selectionOverrides.set(row.id, event.target.checked);
 					this.updateButtons();
 				});
 			if (row.errors.length) toggle.find("input").attr("data-blocked", "");
@@ -316,7 +323,7 @@
 						kind: "Initial", email_type, selection: { batch, campus }, templates, resend,
 						rows: checked.map((row) => ({ id: row.id, preview_hash: row.preview_hash })),
 					});
-					await this.loadRows(true);
+					await this.loadRows();
 					await this.refreshDelivery();
 				} finally {
 					this.setBusy(false);

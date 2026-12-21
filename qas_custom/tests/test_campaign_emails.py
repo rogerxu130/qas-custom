@@ -218,6 +218,34 @@ class TestCampaignEmailDesk(FrappeTestCase):
         campaign = frappe.get_doc("QAS Campaign", record.campaign, for_update=True)
         return campaign_emails._queue_pending(campaign, record)
 
+    def test_staging_blocks_test_send_batch_retry_and_dispatch(self):
+        self._tested()
+        row = self.row()
+        staging = {"qas_environment": "staging", "qas_staging_allow_email": 0, "qas_allow_outbound_email": 0}
+        reason = "Outbound email disabled for QAS staging environment"
+        queues = frappe.db.count("Email Queue")
+        with patch.dict(frappe.conf, staging):
+            self.assertIn(reason, api.email_review(self.campaign, **self.selection)["problem"])
+            with self.assertRaisesRegex(frappe.ValidationError, reason):
+                api.send_test_email(self.campaign, self.selection, "preview@example.test")
+            with self.assertRaisesRegex(frappe.ValidationError, reason):
+                self._submit(row)
+            self.assertFalse(frappe.db.exists(campaign_emails.EMAIL, {"campaign": self.campaign}))
+            self.assertEqual(queues, frappe.db.count("Email Queue"))
+
+        self._submit(row)
+        record = self._record()
+        with patch.dict(frappe.conf, staging), patch.object(frappe.db, "commit"):
+            campaign_emails.process_outbox()
+            self.assertEqual("Pending", record.reload().status)
+            self.assertFalse(record.email_queue)
+
+            frappe.db.set_value(campaign_emails.EMAIL, record.name, "status", "Failed")
+            with self.assertRaisesRegex(frappe.ValidationError, reason):
+                api.retry_failed_email(self.campaign, record.name)
+            self.assertEqual("Failed", record.reload().status)
+            self.assertEqual(queues, frappe.db.count("Email Queue"))
+
     def test_stale_previews_and_untested_template_or_account_are_rejected(self):
         self._tested()
         stale = self.row()
