@@ -1,0 +1,18 @@
+{
+ "add_total_row": 0,
+ "disabled": 0,
+ "doctype": "Report",
+ "is_standard": "Yes",
+ "module": "QAS Custom",
+ "name": "QAS Stats 6 Channels",
+ "prepared_report": 0,
+ "query": "WITH enrolled AS (\n  SELECT e.source_inquiry AS inquiry, DATE(e.creation) AS enrolled_on, w.campus,\n    ROW_NUMBER() OVER (PARTITION BY e.source_inquiry ORDER BY e.creation, e.name) AS seq\n  FROM `tabEnrollment` e\n  LEFT JOIN `tabWeekly Timeslot` w ON w.name = e.weekly_timeslot\n  WHERE e.enrollment_type = 'Full-Term' AND COALESCE(e.source_inquiry, '') <> ''\n    AND (e.status IN ('Active', 'Completed', 'Inactive')\n      OR (e.status = 'Cancelled' AND EXISTS (\n        SELECT 1 FROM `tabClass Attendance Entry` x\n        WHERE x.source_doctype = 'Enrollment' AND x.source_document = e.name\n          AND x.status IN ('Present', 'Late'))))\n),\nevents AS (\n  SELECT LEFT(i.creation, 7) AS month, i.campus, i.channel, 1 AS bookings, 0 AS attended, 0 AS enrolments\n  FROM `tabInquiry` i\n  WHERE i.inquiry_type = 'Trial Lesson'\n  UNION ALL\n  SELECT LEFT(i.current_appointment_date, 7), i.campus, i.channel, 0, 1, 0\n  FROM `tabInquiry` i\n  WHERE i.inquiry_type = 'Trial Lesson' AND EXISTS (\n    SELECT 1 FROM `tabClass Attendance Entry` a\n    WHERE a.source_doctype = 'Inquiry' AND a.source_document = i.name\n      AND a.enrollment_type = 'Trial' AND a.status IN ('Present', 'Late'))\n  UNION ALL\n  SELECT LEFT(n.enrolled_on, 7), COALESCE(n.campus, i.campus), i.channel, 0, 0, 1\n  FROM enrolled n JOIN `tabInquiry` i ON i.name = n.inquiry\n  WHERE n.seq = 1 AND i.inquiry_type = 'Trial Lesson'\n)\nSELECT COALESCE(month, '(no date)') AS `Month:Data:90`,\n  COALESCE(NULLIF(campus, ''), '(no campus)') AS `Campus:Data:180`,\n  COALESCE(NULLIF(channel, ''), '(not tracked)') AS `Channel:Data:190`,\n  SUM(bookings) AS `Bookings:Int:90`,\n  SUM(attended) AS `Attended:Int:90`,\n  SUM(enrolments) AS `Enrolments:Int:100`\nFROM events\nGROUP BY 1, 2, 3\nORDER BY 1, 2, 3",
+ "ref_doctype": "Term",
+ "report_name": "QAS Stats 6 Channels",
+ "report_type": "Query Report",
+ "roles": [
+  {
+   "role": "System Manager"
+  }
+ ]
+}
