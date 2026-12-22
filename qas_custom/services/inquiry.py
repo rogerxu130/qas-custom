@@ -1788,6 +1788,7 @@ def _build_inquiry_payload(doc, include_campus_address=False):
 		"submitted_trial_date": _as_string(doc.submitted_trial_date),
 		"requested_start_date": doc.get("requested_start_date"),
 		"special_needs": doc.get("special_needs") or "",
+		"channel": doc.get("channel") or "",
 		"referral_source": doc.referral_source,
 		"referral_detail": doc.referral_detail,
 		"referral": referral_summary(doc),

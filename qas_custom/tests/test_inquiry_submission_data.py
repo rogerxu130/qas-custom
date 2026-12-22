@@ -3,6 +3,7 @@ from unittest.mock import MagicMock, patch
 
 from qas_custom.modules.trial_referrals import is_referral_claim
 from qas_custom.services.inquiry import (
+	_build_inquiry_payload,
 	_normalize_inquiry_payload,
 	_normalize_school_visit_webhook_payload,
 	_resolve_student,
@@ -119,6 +120,18 @@ class TestInquirySubmissionData(TestCase):
 				{"label": "nested · visible answer", "value": "Shown"},
 			],
 		)
+
+	@patch("qas_custom.services.inquiry.referral_summary", return_value={})
+	@patch("qas_custom.services.inquiry.get_trial_invoice_status", return_value={})
+	def test_inquiry_payload_returns_channel_without_raw_click_fields(self, _mock_invoice, _mock_referral):
+		doc = MagicMock(channel="Google Ads", referral_source="Google", gclid="TEST456")
+		for stored, expected in (("Google Ads", "Google Ads"), (None, "")):
+			with self.subTest(stored=stored):
+				doc.get.side_effect = {"channel": stored, "gclid": "TEST456"}.get
+				payload = _build_inquiry_payload(doc)
+				self.assertEqual(payload["channel"], expected)
+				self.assertEqual(payload["referral_source"], "Google")
+				self.assertFalse({"gclid", "utm_source", "landing_page"} & payload.keys())
 
 	def test_returns_no_rows_for_missing_or_invalid_payload(self):
 		self.assertEqual(_submission_data_rows(None), [])
