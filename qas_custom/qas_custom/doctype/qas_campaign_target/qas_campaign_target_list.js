@@ -20,6 +20,7 @@
 				list.setup_columns();
 				list.render_header(true);
 			}
+			addEmailSearch(list);
 			list.can_create = false;
 			list.page.clear_primary_action();
 			list.page.add_inner_button(__("Open campaign"), () => {
@@ -45,6 +46,61 @@
 			}
 		},
 	};
+
+	// Targets do not store an address, so match the live Parent email on the server
+	// and narrow the list to those parents.
+	function addEmailSearch(list) {
+		const area = list.filter_area;
+		let parents = null;
+		let latestSearch = 0;
+
+		const field = list.page.add_field({
+			fieldname: "email_search", label: __("Email"), fieldtype: "Data", is_filter: 1,
+			async onchange() {
+				const search = ++latestSearch;
+				const text = (field.get_value() || "").trim();
+				// Show nothing, rather than unrelated families, if the search fails.
+				let matches = text ? [] : null;
+				try {
+					if (text) {
+						const response = await frappe.call({
+							method: "qas_custom.api.campaigns.search_parents_by_email", args: { text },
+						});
+						matches = response.message;
+					}
+				} finally {
+					if (search === latestSearch) {
+						parents = matches;
+						area.debounced_refresh_list_view();
+					}
+				}
+			},
+		}, area.standard_filters_wrapper);
+		field.$wrapper.insertAfter(list.page.fields_dict.student_name.$wrapper);
+
+		// This box is not a DocType field, so keep it out of Frappe's own filters.
+		const getStandardFilters = area.get_standard_filters.bind(area);
+		area.get_standard_filters = () => getStandardFilters().filter((filter) => filter[1] !== "email_search");
+
+		const getFilters = list.get_filters_for_args.bind(list);
+		list.get_filters_for_args = () => {
+			const filters = getFilters();
+			if (parents) filters.push([doctype, "parent_record", "in", parents.length ? parents : [""]]);
+			return filters;
+		};
+
+		// Keep addresses and matched parents out of the page URL.
+		list.get_search_params = () => {
+			const params = new URLSearchParams();
+			for (const [filterDoctype, fieldname, operator, value] of getFilters()) {
+				params.append(
+					filterDoctype === doctype ? fieldname : `${filterDoctype}.${fieldname}`,
+					operator === "=" ? value : JSON.stringify([operator, value])
+				);
+			}
+			return params;
+		};
+	}
 
 	async function actionDialog(list, names, operation, label) {
 		const fields = [];

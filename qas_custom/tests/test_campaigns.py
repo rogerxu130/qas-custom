@@ -254,6 +254,29 @@ class TestCampaigns(FrappeTestCase):
         self.assertEqual(1, preview["emails"])
         self.assertEqual({"excluded_status": 1}, preview["exclusions"])
 
+    def test_email_search_uses_the_live_address_of_campaign_parents(self):
+        self.add(self.alice)
+        self.add(self.cal)
+        # A shared mailbox finds both parents, whatever the letter case.
+        self.assertEqual([self.parent, self.other_parent], api.search_parents_by_email(f" {self.mail.upper()} "))
+        self.assertEqual([self.parent, self.other_parent], api.search_parents_by_email(self.mail[:10]))
+
+        changed = f"new_{uuid4().hex[:10]}@example.test"
+        frappe.db.set_value("Parent", self.parent, "email", changed)
+        self.assertEqual([self.other_parent], api.search_parents_by_email(self.mail))
+        self.assertEqual([self.parent], api.search_parents_by_email(changed))
+        # Typed characters are literal, not wildcards.
+        self.assertEqual([], api.search_parents_by_email(changed.replace("new_", "new%")))
+
+        login_only = self.make_parent("Login only", "x@example.test")
+        frappe.db.set_value("Parent", login_only, "email", None)
+        login = frappe.db.get_value("Parent", login_only, "linked_user")
+        self.assertEqual([], api.search_parents_by_email(login))
+        self.add(self.make_student("Dana", login_only))
+        self.assertEqual([login_only], api.search_parents_by_email(login))
+        for blank in (None, "", "  "):
+            self.assertEqual([], api.search_parents_by_email(blank))
+
     def test_state_dates_history_and_action_label(self):
         target = self.add(self.alice)
         target.status = "Incentive delivered"
@@ -391,7 +414,8 @@ class TestCampaigns(FrappeTestCase):
     def test_roles_on_every_api_and_doctype(self):
         denied_roles = ("Teacher", "Campus Admin", "Parent")
         endpoints = (
-            api.roster_options, api.preview_import, api.import_students, api.search_students, api.add_student,
+            api.roster_options, api.preview_import, api.import_students, api.search_students,
+            api.search_parents_by_email, api.add_student,
             api.target_context, api.selection_summary, api.bulk_update, api.batch_options, api.preview_export,
             api.export_xlsx, api.record_response,
         )
@@ -415,6 +439,7 @@ class TestCampaigns(FrappeTestCase):
         for permission in ("export", "import", "share", "email"):
             self.assertFalse(frappe.has_permission(TARGET, permission, alice))
         self.assertIn(self.alice, {row["student"] for row in api.search_students(self.campaign.name, "Alice")})
+        self.assertEqual([self.parent], api.search_parents_by_email(self.mail))
         ben = self.add(self.ben)
         api.bulk_update([ben.name], "sent", include_siblings=0)
         api.record_response(ben.name, confirm_without_screenshots=1)

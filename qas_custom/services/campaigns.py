@@ -324,6 +324,16 @@ def search_students(campaign, text):
     )
 
 
+def search_parents_by_email(text):
+    """Find campaign parents by the address that would receive their email today."""
+    text = (text or "").strip().lower()[:140]
+    if not text:
+        return []
+    parents = frappe.get_all(TARGET, filters={"parent_record": ("is", "set")},
+                             pluck="parent_record", distinct=True, order_by="parent_record asc")
+    return [parent for parent in parents if text in (_recipient(parent)["email"] or "").lower()]
+
+
 def _targets(names):
     names = parse_names(names)
     if not names:

@@ -37,6 +37,12 @@ def search_students(campaign=None, text=None):
 
 
 @frappe.whitelist(methods=["POST"])
+def search_parents_by_email(text=None):
+    campaigns.require_admin()
+    return campaigns.search_parents_by_email(text)
+
+
+@frappe.whitelist(methods=["POST"])
 def add_student(campaign=None, student=None):
     campaigns.require_admin()
     return campaigns.add_student(campaigns.campaign_doc(campaign, lock=True, permission="write"), student)
