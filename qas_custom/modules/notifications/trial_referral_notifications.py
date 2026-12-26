@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from hashlib import sha256
 
 import frappe
@@ -174,7 +175,9 @@ def _build_referral_context(event_kind: str, inquiry: str) -> dict:
 def _referral_subject(context: dict) -> str:
 	if context["event_kind"] == "trial_discount":
 		return _("Your referral has received a trial class discount")
-	return _("Your Queensland Art School referral reward")
+	return _("{0} credit added to your account. Thank you for your referral").format(
+		_reward_amount_label(context["amount"])
+	)
 
 
 def _referral_message(context: dict) -> str:
@@ -201,11 +204,28 @@ def _referral_message(context: dict) -> str:
 		]
 	else:
 		headline = _("Your referral reward is ready")
-		body = _(
-			"Your referral, {0}'s child {1}, has now enrolled in a full-term class. "
-			"We have added {2} Store Credit to your account."
-		).format(referred_parent_name or _("the referred parent"), referred_student_name or _("their child"), amount)
-		paragraphs = [body]
+		referrer_first_name = context["recipient"].get("first_name") or ""
+		if referred_parent_name or referred_student_name:
+			good_news = _(
+				"Good news: {0}'s child {1} has enrolled in a full-term class at Queensland Art School."
+			).format(referred_parent_name or _("the referred parent"), referred_student_name or _("their child"))
+		else:
+			good_news = _(
+				"Good news: the student you referred has enrolled in a full-term class at Queensland Art School."
+			)
+		paragraphs = [
+			_("Hi {0},").format(referrer_first_name) if referrer_first_name else _("Hi,"),
+			good_news,
+			_(
+				"As a thank-you, we have added {0} Store Credit to your account. "
+				"It will be applied automatically to your next term invoice."
+			).format(_reward_amount_label(context["amount"])),
+			_(
+				"There is no limit on referrals. If another family you know books a trial and gives your name, "
+				"the same applies again."
+			),
+			_("Kind regards,\nQueensland Art School"),
+		]
 	message = "".join(
 		'<p style="margin:0 0 16px;font-size:16px;line-height:1.55;white-space:pre-line;">{0}</p>'.format(
 			escape_html(paragraph)
@@ -229,6 +249,12 @@ def _referral_message(context: dict) -> str:
 		message=message,
 		portal=escape_html(context["portal_url"]),
 	)
+
+
+def _reward_amount_label(amount) -> str:
+	"""Currency text for the reward email: "$ 30.00" reads as "$30"; cents are kept when present."""
+	label = str(frappe.format_value(amount, {"fieldtype": "Currency"})).replace("$ ", "$")
+	return re.sub(r"\.0+$", "", label)
 
 
 def _referred_parent_name(inquiry_doc) -> str:
