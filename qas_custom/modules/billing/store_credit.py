@@ -12,6 +12,7 @@ LEDGER_DOCTYPE = "QAS Store Credit Ledger"
 STORE_CREDIT_LIABILITY_ACCOUNT_NAME = "Store Credit Liability"
 COURSE_INVOICE_TYPES = {"Course", "Store Credit Top-up", "Holiday Program", "Workshop"}
 COURSE_LINE_TYPES = {"Course Fee", "Trial Fee", "Makeup", "Pay-as-you-go", "Holiday Program", "Workshop"}
+PAYG_INVOICE_TYPE = "PAYG Card"
 BALANCE_FIELDS = ("store_credit", "credit_balance", "available_credit", "balance")
 VOUCHER_LEDGER_TYPES = ("Voucher Grant", "Voucher Application", "Voucher Reversal")
 STORE_CREDIT_BONUS_TYPE = "Promotion Bonus"
@@ -390,7 +391,7 @@ def apply_store_credit_to_unpaid_invoices(parent: str | None = None, customer: s
 		invoice_doc = frappe.get_doc("Sales Invoice", invoice_name)
 		if cint(invoice_doc.get("docstatus") or 0) != 1 or _invoice_outstanding_amount(invoice_doc) <= 0.005:
 			continue
-		if not _is_course_invoice(invoice_doc):
+		if not _accepts_store_credit(invoice_doc):
 			summary["skipped_non_course_invoices"] += 1
 			continue
 		application = apply_store_credit_to_invoice(
@@ -872,6 +873,12 @@ def _is_course_invoice(invoice_doc) -> bool:
 	return False
 
 
+def _accepts_store_credit(invoice_doc) -> bool:
+	# Ten-class passes can be paid with Store Credit. They stay out of _is_course_invoice,
+	# which also decides promotion bonuses and payment voucher eligibility.
+	return _is_course_invoice(invoice_doc) or invoice_doc.get("qas_invoice_type") == PAYG_INVOICE_TYPE
+
+
 def _store_credit_application_eligibility(invoice_doc) -> tuple[bool, str | None]:
 	from qas_custom.services.order_invoices import is_order_invoice
 	if is_order_invoice(invoice_doc):
@@ -883,7 +890,7 @@ def _store_credit_application_eligibility(invoice_doc) -> tuple[bool, str | None
 		if cint(apply_on_submit):
 			return True, None
 		return False, "Store Credit is disabled for this manual Invoice."
-	if _is_course_invoice(invoice_doc):
+	if _accepts_store_credit(invoice_doc):
 		return True, None
 	return False, "Invoice is not course-related."
 
