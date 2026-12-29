@@ -53,6 +53,30 @@ def campaign_doc(name, *, lock=False, permission="read"):
     return doc
 
 
+def overview(campaign=None):
+    """List campaigns (or one) with their target count per status, using the caller's DocType permissions."""
+    rows = frappe.get_list(
+        CAMPAIGN, filters={"name": campaign} if campaign else {},
+        fields=["name", "status", "start_date", "end_date"], order_by="modified desc", limit_page_length=0,
+    )
+    counts = defaultdict(Counter)
+    for row in frappe.get_list(
+        TARGET, filters={"campaign": campaign} if campaign else {},
+        fields=["campaign", "status", "count(name) as total"], group_by="campaign, status",
+        order_by="campaign asc", limit_page_length=0,
+    ):
+        counts[row.campaign][row.status] = row.total
+    order = {"Active": 0, "Draft": 1}
+    return [{
+        **row, "total": sum(counts[row.name].values()),
+        "counts": [{"status": status, "count": counts[row.name][status]} for status in STEPS + EXCLUDED_STATUSES],
+    } for row in sorted(rows, key=lambda row: order.get(row.status, 2))]
+
+
+def can_view():
+    return bool(frappe.has_permission(CAMPAIGN, "read") and frappe.has_permission(TARGET, "read"))
+
+
 def require_open(campaign):
     if campaign.status == "Closed":
         frappe.throw(_("This campaign is closed. Set it back to Active to make changes."))

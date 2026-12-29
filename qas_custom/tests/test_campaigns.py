@@ -19,6 +19,7 @@ from werkzeug.datastructures import FileStorage
 from qas_custom.api import campaigns as api
 from qas_custom.services import campaigns
 from qas_custom.services.campaigns import CAMPAIGN, TARGET
+from qas_custom.services.school_admin import get_school_admin_me_data
 
 
 def insert_fixture(doctype, name, **values):
@@ -302,6 +303,23 @@ class TestCampaigns(FrappeTestCase):
         self.campaign.save()
         self.assertEqual("Response received", target.reload().status_label)
 
+    def test_overview_counts_every_status_per_campaign(self):
+        other = self.new_campaign("Other", status="Draft")
+        self.add(self.alice)
+        ben = self.add(self.ben)
+        self.add(self.cal, other)
+        api.bulk_update([ben.name], "sent", include_siblings=0)
+        rows = {row["name"]: row for row in api.overview()}
+        row = rows[self.campaign.name]
+        self.assertEqual(2, row["total"])
+        self.assertEqual(list(campaigns.STEPS + campaigns.EXCLUDED_STATUSES), [item["status"] for item in row["counts"]])
+        self.assertEqual({"Not sent": 1, "Sent": 1},
+                         {item["status"]: item["count"] for item in row["counts"] if item["count"]})
+        self.assertEqual(1, rows[other.name]["total"])
+        names = [row["name"] for row in api.overview()]
+        self.assertLess(names.index(self.campaign.name), names.index(other.name))
+        self.assertEqual([other.name], [row["name"] for row in api.overview(other.name)])
+
     def test_batch_actions_keep_sibling_statuses_independent_and_use_group_by(self):
         self.seed_roster()
         alice, ben = self.add(self.alice), self.add(self.ben)
@@ -414,7 +432,7 @@ class TestCampaigns(FrappeTestCase):
     def test_roles_on_every_api_and_doctype(self):
         denied_roles = ("Teacher", "Campus Admin", "Parent")
         endpoints = (
-            api.roster_options, api.preview_import, api.import_students, api.search_students,
+            api.overview, api.roster_options, api.preview_import, api.import_students, api.search_students,
             api.search_parents_by_email, api.add_student,
             api.target_context, api.selection_summary, api.bulk_update, api.batch_options, api.preview_export,
             api.export_xlsx, api.record_response,
@@ -427,6 +445,7 @@ class TestCampaigns(FrappeTestCase):
                 for endpoint in endpoints:
                     with self.subTest(role=role, endpoint=endpoint.__name__), self.assertRaises(frappe.PermissionError):
                         endpoint()
+                self.assertFalse(campaigns.can_view())
                 self.assertFalse(frappe.has_permission(CAMPAIGN, "read", self.campaign))
                 self.assertFalse(frappe.has_permission(TARGET, "read", alice))
             finally:
@@ -434,6 +453,8 @@ class TestCampaigns(FrappeTestCase):
 
         school_admin = self.user("School Admin")
         frappe.set_user(school_admin)
+        self.assertTrue(get_school_admin_me_data()["can_view_campaigns"])
+        self.assertEqual(1, api.overview(self.campaign.name)[0]["total"])
         self.assertFalse(frappe.has_permission("Student", "read"))
         self.assertFalse(frappe.has_permission("Parent", "read"))
         for permission in ("export", "import", "share", "email"):
@@ -464,6 +485,10 @@ class TestCampaigns(FrappeTestCase):
         api.bulk_update([target.name], "sent")
         api.record_response(target.name, confirm_without_screenshots=1)
         self.assertEqual("Responded", target.reload().status)
+        target.status = "Incentive ready"
+        with self.assertRaisesRegex(frappe.ValidationError, "tick Has Incentive"):
+            target.save()
+        target.reload()
         with self.assertRaises(frappe.ValidationError):
             api.bulk_update([target.name], "status", status="Incentive ready")
         with self.assertRaises(frappe.ValidationError):

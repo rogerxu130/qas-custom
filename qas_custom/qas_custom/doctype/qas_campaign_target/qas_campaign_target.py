@@ -3,7 +3,7 @@ from hashlib import sha256
 import frappe
 from frappe import _
 from frappe.model.document import Document
-from frappe.utils import cint, nowdate
+from frappe.utils import cint, escape_html, get_link_to_form, nowdate
 
 from qas_custom.services.campaigns import (
     CAMPAIGN,
@@ -98,7 +98,11 @@ class QASCampaignTarget(Document):
 
     def validate_status(self, campaign, previous):
         if self.status in STEPS[3:] and not cint(campaign.has_incentive):
-            frappe.throw(_("This campaign has no incentive."))
+            link = get_link_to_form(CAMPAIGN, campaign.name, escape_html(campaign.name))
+            frappe.throw(_(
+                "This campaign has no incentive. Open the campaign {0}, tick Has Incentive, "
+                "fill in Incentive Description and save. Then change this status again."
+            ).format(link))
         old_status = previous.status if previous else "Not sent"
         if self.status == old_status or self.status not in STEPS:
             return

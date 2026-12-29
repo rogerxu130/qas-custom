@@ -107,6 +107,7 @@ from qas_custom.modules.notifications import (
 	send_parent_invoice_notification,
 )
 from qas_custom.modules.notifications.guard import disable_sales_invoice_auto_notifications
+from qas_custom.services.campaigns import can_view as can_view_campaigns
 from qas_custom.services.class_attendance import (
 	ATTENDANCE_DOCTYPE,
 	create_attendance_entry,
@@ -231,6 +232,7 @@ def get_school_admin_me_data():
 		"user": frappe.session.user,
 		"roles": sorted(set(frappe.get_roles(frappe.session.user)).intersection(ADMIN_ROLES)),
 		"active": True,
+		"can_view_campaigns": can_view_campaigns(),
 	}
 
 

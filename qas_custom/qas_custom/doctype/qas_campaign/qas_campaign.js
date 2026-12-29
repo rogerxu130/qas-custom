@@ -5,6 +5,7 @@
 		refresh(frm) {
 			if (frm.is_new()) return;
 
+			showStatusCounts(frm);
 			frm.add_custom_button(__("View targets"), () => {
 				frappe.route_options = { campaign: frm.doc.name };
 				frappe.set_route("List", "QAS Campaign Target");
@@ -18,6 +19,28 @@
 			}
 		},
 	});
+
+	async function showStatusCounts(frm) {
+		const campaign = frm.doc.name;
+		const request = (frm.campaign_counts_request = (frm.campaign_counts_request || 0) + 1);
+		const response = await frappe.call({ method: "qas_custom.api.campaigns.overview", args: { campaign } });
+		// Ignore a slow answer for a campaign or refresh that is no longer on screen.
+		if (frm.doc.name !== campaign || frm.campaign_counts_request !== request) return;
+		const row = response.message[0];
+		if (!row) return;
+
+		const targetsUrl = (filters) => `/app/qas-campaign-target?${new URLSearchParams({ campaign, ...filters })}`;
+		const body = $("<div>", { class: "d-flex flex-wrap" });
+		const addCount = (label, count, filters) => {
+			const link = $("<a>", { href: targetsUrl(filters), class: "mr-5 mb-2" }).appendTo(body);
+			$("<div>", { class: "h4 mb-0" }).text(count).appendTo(link);
+			$("<div>", { class: "small text-muted" }).text(label).appendTo(link);
+		};
+		addCount(__("All targets"), row.total, {});
+		for (const { status, count } of row.counts) addCount(__(status), count, { status });
+		frm.dashboard.add_section(body, __("Targets by status"));
+		frm.dashboard.show();
+	}
 
 	function multiSelect(fieldname, label, values, reqd = 0) {
 		return {

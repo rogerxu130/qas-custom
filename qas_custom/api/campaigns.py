@@ -7,6 +7,12 @@ from qas_custom.services import campaign_emails, campaigns
 
 
 @frappe.whitelist(methods=["GET", "POST"])
+def overview(campaign=None):
+    campaigns.require_admin()
+    return campaigns.overview(campaign)
+
+
+@frappe.whitelist(methods=["GET", "POST"])
 def roster_options(campaign=None):
     campaigns.require_admin()
     return campaigns.roster_options(campaigns.campaign_doc(campaign))
