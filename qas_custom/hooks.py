@@ -177,6 +177,7 @@ doc_events = {
 			"qas_custom.modules.billing.payment_vouchers.verify_invoice_allocations",
 			"qas_custom.modules.billing.store_credit.grant_store_credit_bonus_on_payment_entry_submit",
 			"qas_custom.services.google_conversion_sync.capture_payment_entry_submit",
+			"qas_custom.services.trial_checkout.capture_payment_entry_submit",
 		],
 	},
 	"Inquiry": {
@@ -232,6 +233,8 @@ scheduler_events = {
 			"qas_custom.tasks.teacher_session_completion_reminders.send_teacher_session_completion_reminders",
 			"qas_custom.tasks.trial_parent_notifications.send_trial_parent_24h_reminders",
 			"qas_custom.services.google_conversion_sync.run_google_conversion_sync_recovery",
+			"qas_custom.services.trial_checkout.run_scheduled",
+			"qas_custom.services.meta_conversions.run_scheduled",
 		],
 		"0 * * * *": [
 			"qas_custom.tasks.campus_admin_trial_digest.send_campus_admin_next_day_trial_digests",

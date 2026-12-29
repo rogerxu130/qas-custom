@@ -8,6 +8,7 @@ from qas_custom.modules.billing.invoice_settings import course_invoice_due_date
 from qas_custom.modules.billing.trial_invoice_dates import sync_trial_invoice_dates
 from qas_custom.modules.billing.commands import get_invoice_customer, get_invoice_item, get_trial_class_fee
 from qas_custom.services.display_labels import get_course_session_snapshot_label, get_student_display_code, get_student_parent_name
+from qas_custom.services.trial_forms import awaiting_first_payment
 from qas_custom.services.maintenance import _issue, _make_issue_key, record_data_issue, resolve_data_issue
 from qas_custom.modules.trial_referrals import (
 	referral_invoice_message,
@@ -56,9 +57,25 @@ def create_trial_invoice_job(inquiry: str):
 		frappe.set_user(original_user)
 
 
-def _create_trial_invoice(inquiry: str):
-	doc = frappe.get_doc("Inquiry", inquiry)
-	if not _is_eligible(doc):
+def create_pay_first_invoice(inquiry: str):
+	"""Issue the invoice of an unpaid pay-first booking now, without emailing it.
+
+	The caller runs this as Administrator. Errors are raised, not swallowed.
+	"""
+	return _create_trial_invoice(inquiry, send_notifications=False)
+
+
+def _create_trial_invoice(inquiry: str, *, send_notifications=True):
+	# Two workers must never issue two invoices for the same Inquiry.
+	with frappe.cache.lock(f"qas-trial-invoice:{inquiry}", timeout=120, blocking_timeout=20):
+		return _create_trial_invoice_locked(inquiry, send_notifications=send_notifications)
+
+
+def _create_trial_invoice_locked(inquiry: str, *, send_notifications=True):
+	# A locking read also sees the invoice linked by the worker that held the lock before.
+	doc = frappe.get_doc("Inquiry", inquiry, for_update=True)
+	pay_first = not send_notifications and awaiting_first_payment(doc)
+	if not _is_eligible(doc) and not pay_first:
 		return _status_payload(doc, "skipped", _("Trial Inquiry is not currently eligible for automatic invoicing."))
 
 	invoice_name = doc.get("trial_invoice") or _find_inquiry_invoice(doc.name)
@@ -93,7 +110,7 @@ def _create_trial_invoice(inquiry: str):
 	result = submit_school_admin_invoice_data(
 		invoice=invoice_name,
 		enqueue_notification=True,
-		send_notifications=True,
+		send_notifications=send_notifications,
 	)
 	if verified_trial_referral(doc):
 		from qas_custom.modules.notifications.trial_referral_notifications import (
@@ -230,7 +247,28 @@ def _create_replacement_trial_invoice_draft(inquiry: str):
 	}
 
 
+def _requested_trial_invoice_context(inquiry_doc):
+	"""Price an unbooked request. The trial price depends only on the course."""
+	course = inquiry_doc.get("preferred_course")
+	if not course:
+		frappe.throw(_("The requested Course could not be identified."))
+	fee = get_trial_class_fee(course)
+	if fee <= 0:
+		frappe.throw(_("Course {0} is missing a positive Trial Class Fee.").format(course))
+	return {
+		"session": frappe._dict(session_date=inquiry_doc.get("current_appointment_date")),
+		"timeslot": frappe._dict(course=course, start_time=inquiry_doc.get("current_appointment_time")),
+		"course": course,
+		"campus": inquiry_doc.get("campus"),
+		"fee": fee,
+		"customer": get_invoice_customer(inquiry_doc.parent),
+		"item_code": get_invoice_item(course),
+	}
+
+
 def _trial_invoice_context(inquiry_doc):
+	if awaiting_first_payment(inquiry_doc):
+		return _requested_trial_invoice_context(inquiry_doc)
 	session = frappe.db.get_value(
 		"Course Sessions",
 		inquiry_doc.course_session,
@@ -282,14 +320,23 @@ def _trial_invoice_draft_payload(inquiry_doc, context, replacement=False):
 	student_code = get_student_display_code(inquiry_doc.student) or inquiry_doc.student
 	session = context["session"]
 	timeslot = context["timeslot"]
-	description = _("{0} - Trial Lesson - {1} - {2} {3}-{4} - {5}").format(
-		student_name,
-		context["course"],
-		formatdate(session.get("session_date")),
-		format_time(timeslot.get("start_time")),
-		format_time(timeslot.get("end_time")),
-		context.get("campus") or _("Campus not set"),
-	)
+	if awaiting_first_payment(inquiry_doc):
+		requested = " ".join(filter(None, [
+			formatdate(session.get("session_date")) if session.get("session_date") else "",
+			format_time(timeslot.get("start_time")) if timeslot.get("start_time") else "",
+		]))
+		description = " - ".join(filter(None, [
+			student_name, _("Trial Lesson"), context["course"], requested, context.get("campus"),
+		]))
+	else:
+		description = _("{0} - Trial Lesson - {1} - {2} {3}-{4} - {5}").format(
+			student_name,
+			context["course"],
+			formatdate(session.get("session_date")),
+			format_time(timeslot.get("start_time")),
+			format_time(timeslot.get("end_time")),
+			context.get("campus") or _("Campus not set"),
+		)
 	return {
 		"due_date": course_invoice_due_date(posting_date, session.get("session_date")),
 		"customer": context["customer"],
@@ -322,7 +369,9 @@ def _trial_invoice_draft_payload(inquiry_doc, context, replacement=False):
 			"student_display_name": student_name,
 			"student_code": student_code,
 			"course": context["course"],
-			"course_session": get_course_session_snapshot_label(inquiry_doc.course_session),
+			"course_session": get_course_session_snapshot_label(
+				inquiry_doc.get("course_session") or inquiry_doc.get("requested_course_session")
+			),
 			"session_count": 1,
 		}],
 		"adjustments": (

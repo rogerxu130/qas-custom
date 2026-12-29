@@ -59,6 +59,14 @@
   "current_appointment_date",
   "current_appointment_time",
   "review_reason",
+  "requested_course_session",
+  "payment_pending",
+  "payment_completed_at",
+  "pay_key_hash",
+  "meta_fbp",
+  "meta_fbc",
+  "payment_client_ip",
+  "payment_client_user_agent",
   "followup_section",
   "trial_invoice",
   "confirmation_status",
@@ -142,7 +150,7 @@
    "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Status",
-   "options": "New\nPlanned\nBooked\nNeeds Review\nRescheduled\nCancelled\nCompleted\nNo-show\nFollow-up\nFurther Trial Booked\nConverted\nInactive\nParked",
+   "options": "New\nPlanned\nAwaiting Payment\nBooked\nNeeds Review\nRescheduled\nCancelled\nCompleted\nNo-show\nFollow-up\nFurther Trial Booked\nConverted\nInactive\nParked",
    "reqd": 1
   },
   {
@@ -422,6 +430,76 @@
    "fieldtype": "Small Text",
    "label": "Review Reason",
    "read_only": 1
+  },
+  {
+   "fieldname": "requested_course_session",
+   "fieldtype": "Link",
+   "label": "Requested Course Session",
+   "options": "Course Sessions",
+   "read_only": 1,
+   "no_copy": 1,
+   "description": "Wanted by a pay-first booking. It does not hold a place until payment is received."
+  },
+  {
+   "fieldname": "payment_pending",
+   "fieldtype": "Check",
+   "label": "First Payment Pending",
+   "default": "0",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "payment_completed_at",
+   "fieldtype": "Datetime",
+   "label": "First Payment Completed At",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "pay_key_hash",
+   "fieldtype": "Data",
+   "label": "Pay Key Hash",
+   "read_only": 1,
+   "hidden": 1,
+   "no_copy": 1,
+   "print_hide": 1
+  },
+  {
+   "fieldname": "meta_fbp",
+   "fieldtype": "Data",
+   "label": "Meta Browser ID",
+   "length": 255,
+   "read_only": 1,
+   "hidden": 1,
+   "no_copy": 1,
+   "print_hide": 1
+  },
+  {
+   "fieldname": "meta_fbc",
+   "fieldtype": "Small Text",
+   "label": "Meta Click ID",
+   "read_only": 1,
+   "hidden": 1,
+   "no_copy": 1,
+   "print_hide": 1
+  },
+  {
+   "fieldname": "payment_client_ip",
+   "fieldtype": "Data",
+   "label": "Payment Page IP",
+   "read_only": 1,
+   "hidden": 1,
+   "no_copy": 1,
+   "print_hide": 1
+  },
+  {
+   "fieldname": "payment_client_user_agent",
+   "fieldtype": "Small Text",
+   "label": "Payment Page User Agent",
+   "read_only": 1,
+   "hidden": 1,
+   "no_copy": 1,
+   "print_hide": 1
   },
   {
    "fieldname": "followup_section",

@@ -10,7 +10,7 @@ from hmac import compare_digest
 import frappe
 from qas_custom.services.session_schedule import session_timeslot
 from frappe import _
-from frappe.utils import cint, flt, get_time, getdate, now_datetime
+from frappe.utils import cint, flt, get_time, getdate, now_datetime, time_diff_in_seconds
 from redis.exceptions import RedisError
 
 from qas_custom.services.billing_enrollment import (
@@ -31,6 +31,7 @@ from qas_custom.modules.trial_referrals import (
 	referral_requires_review,
 	referral_summary,
 )
+from qas_custom.services import trial_forms
 from qas_custom.services.class_attendance import get_student_session_attendance_entry
 from qas_custom.utils.environment import sendmail_or_skip
 
@@ -39,6 +40,7 @@ TRIAL_FORM_ID = "5"
 INQUIRY_TYPES = {"Trial Lesson", "School Visit"}
 ADMIN_ROLES = {"System Manager", "School Admin"}
 NEEDS_REVIEW_STATUS = "Needs Review"
+AWAITING_PAYMENT_STATUS = "Awaiting Payment"
 CUSTOMER_CONFIRMATION_VALUES = {"Pending", "Text Message Sent", "Customer Confirmed"}
 CUSTOMER_CONFIRMATION_MUTABLE_STATUSES = {"Booked", "Rescheduled"}
 DAY_ABBREVIATIONS = {
@@ -86,6 +88,9 @@ def create_trial_form_webhook_data(payload=None):
 		mapped = _map_trial_form_payload(payload)
 		submission_id = mapped["submission_id"]
 		normalized = _normalize_webhook_payload(mapped)
+		if mapped["form_id"] != TRIAL_FORM_ID:
+			# Kept out of mapped, which is stored as the readable raw payload.
+			normalized["pay_first"] = trial_forms.pay_first_fields(payload)
 		values = trial_attribution.extract_attribution(payload, submission_id)
 		return _create_trial_inquiry_once(normalized, mapped, values)
 	except Exception as exc:
@@ -99,7 +104,9 @@ def _map_trial_form_payload(payload):
 		frappe.throw(_("Trial form submission metadata is required."))
 	form_id = submission.get("form_id")
 	submission_id = submission.get("id")
-	if str(form_id) != TRIAL_FORM_ID or type(submission_id) not in (str, int) or not str(submission_id).strip():
+	form_id = str(form_id)
+	pay_first = form_id != TRIAL_FORM_ID and bool(trial_forms.pay_first_route(form_id))
+	if (form_id != TRIAL_FORM_ID and not pay_first) or type(submission_id) not in (str, int) or not str(submission_id).strip():
 		frappe.throw(_("Trial form ID and submission ID are required."))
 
 	mapped = {
@@ -121,7 +128,7 @@ def _map_trial_form_payload(payload):
 		special_needs = special_needs[:500 - len(suffix)] + suffix
 
 	mapped.update(
-		form_id=TRIAL_FORM_ID,
+		form_id=form_id,
 		submission_id=str(submission_id).strip(),
 		submitted_at=submission.get("created_at"),
 		inquiry_type="Trial Lesson",
@@ -130,6 +137,10 @@ def _map_trial_form_payload(payload):
 		referral_detail=payload.get("input_text_1"),
 		special_needs=special_needs,
 	)
+	if pay_first:
+		# These forms have no referral offer; a stray field must not hold the payment.
+		mapped.pop("input_text_1", None)
+		mapped.update(referral_detail=None)
 	return mapped
 
 
@@ -398,6 +409,25 @@ def create_inquiry_core(payload: dict, source="Manual", actor=None, commit=True,
 		_assert_no_duplicate_trial_inquiry(student, session_context["session"].get("name"))
 
 	current_date, current_time = _get_requested_trial_datetime(payload)
+	pay_first = payload.get("pay_first") if inquiry_type == "Trial Lesson" else None
+	requested_session = None
+	if pay_first is not None:
+		from qas_custom.services.trial_checkout import intake_block_reason
+
+		if session_context:
+			requested_session = session_context["session"].get("name")
+			current_date = session_context["session"].get("session_date")
+			current_time = session_context["timeslot"].get("start_time")
+			payload["campus"] = session_context.get("campus")
+			payload["preferred_course"] = session_context["timeslot"].get("course")
+			session_context = None
+		blocked = intake_block_reason(
+			parent=parent, student=student, campus=payload.get("campus"),
+			course=_resolve_course(payload.get("preferred_course") or payload.get("course")),
+			date=current_date, time=current_time, course_session=requested_session,
+		)
+		# A wrong or missing class time never stops the payment; it is settled afterwards.
+		review_reason = blocked
 	is_referral = inquiry_type == "Trial Lesson" and is_referral_claim(payload)
 	initial_status = _get_initial_inquiry_status(session_context or appointment_context, review_reason)
 	inquiry_doc = frappe.new_doc("Inquiry")
@@ -421,6 +451,12 @@ def create_inquiry_core(payload: dict, source="Manual", actor=None, commit=True,
 		if inquiry_type == "Trial Lesson"
 		else None
 	)
+	if pay_first is not None:
+		inquiry_doc.requested_course_session = requested_session
+		inquiry_doc.update({key: pay_first.get(key) for key in ("pay_key_hash", "meta_fbp", "meta_fbc")})
+		if not review_reason:
+			inquiry_doc.status = AWAITING_PAYMENT_STATUS
+			inquiry_doc.payment_pending = 1
 	inquiry_doc.parent = parent
 	inquiry_doc.student = student
 	inquiry_doc.contact_name = payload.get("contact_name") or payload.get("parent_name")
@@ -462,6 +498,11 @@ def create_inquiry_core(payload: dict, source="Manual", actor=None, commit=True,
 			inquiry_doc.current_appointment_date = current_date
 			inquiry_doc.current_appointment_time = current_time
 			inquiry_doc.review_reason = review_reason
+		elif pay_first is not None:
+			inquiry_doc.review_reason = review_reason
+	elif pay_first is not None:
+		inquiry_doc.current_appointment_date = current_date
+		inquiry_doc.current_appointment_time = current_time
 	if is_referral:
 		prepare_referral_review(inquiry_doc, resume_status=initial_status)
 	inquiry_doc.confirmation_status = (
@@ -552,6 +593,8 @@ def mark_inquiry_status_core(inquiry: str | None, status: str, actor=None):
 		frappe.throw(_("This inquiry cannot be updated from its current status."))
 	if status == "Cancelled" and inquiry_doc.status in {"Completed", "Converted", "Inactive"}:
 		frappe.throw(_("A completed inquiry cannot be cancelled."))
+	if inquiry_doc.status == AWAITING_PAYMENT_STATUS and status != "Cancelled":
+		frappe.throw(_("Choose a class session before recording attendance for an unpaid booking."))
 	if status == "Follow-up" and inquiry_doc.status != "Completed":
 		frappe.throw(_("Follow-up can only be started after the trial lesson is completed."))
 	if status == "Further Trial Booked":
@@ -562,14 +605,19 @@ def mark_inquiry_status_core(inquiry: str | None, status: str, actor=None):
 	if status in {"Completed", "No-show"} and inquiry_doc.status == "Cancelled":
 		frappe.throw(_("A cancelled inquiry cannot be marked as attended or no-show."))
 	if status == "Cancelled":
-		_cancel_linked_trial_invoice_for_cancelled_inquiry(inquiry_doc, actor=actor)
+		if trial_forms.awaiting_first_payment(inquiry_doc):
+			from qas_custom.services.trial_checkout import close_unpaid_booking
+
+			close_unpaid_booking(inquiry_doc, actor=actor)
+		else:
+			_cancel_linked_trial_invoice_for_cancelled_inquiry(inquiry_doc, actor=actor)
 	inquiry_doc.status = status
 	inquiry_doc.save(ignore_permissions=True)
 	frappe.db.commit()
 	return build_inquiry_detail(inquiry_doc.name)
 
 
-def _cancel_linked_trial_invoice_for_cancelled_inquiry(inquiry_doc, actor=None):
+def _cancel_linked_trial_invoice_for_cancelled_inquiry(inquiry_doc, actor=None, send_notifications=True):
 	"""Keep a cancelled Trial Inquiry from retaining an active Trial Invoice.
 
 	The standard invoice cancellation service remains the single owner of payment
@@ -610,7 +658,7 @@ def _cancel_linked_trial_invoice_for_cancelled_inquiry(inquiry_doc, actor=None):
 	result = cancel_school_admin_invoice_data(
 		invoice=invoice_name,
 		reason=reason,
-		send_notifications=True,
+		send_notifications=send_notifications,
 		allow_campus_admin=True,
 	)
 	credit_amount = flt(result.get("cancellation_store_credit_amount"))
@@ -1760,6 +1808,13 @@ def _build_needs_review_email(inquiry_doc, reason: str):
 	return "<br>".join(frappe.utils.escape_html(line) for line in lines)
 
 
+def _payment_waiting_minutes(doc):
+	"""How long an unpaid booking request has waited; the browser cannot know the site clock."""
+	if doc.get("status") != AWAITING_PAYMENT_STATUS or not doc.get("creation"):
+		return None
+	return max(int(time_diff_in_seconds(now_datetime(), doc.get("creation")) // 60), 0)
+
+
 def _build_inquiry_payload(doc, include_campus_address=False):
 	trial_invoice_status = get_trial_invoice_status(doc)
 	payload = {
@@ -1797,6 +1852,11 @@ def _build_inquiry_payload(doc, include_campus_address=False):
 		"current_appointment_date": _as_string(doc.current_appointment_date),
 		"current_appointment_time": _as_string(doc.current_appointment_time),
 		"review_reason": doc.review_reason,
+		"requested_course_session": doc.get("requested_course_session"),
+		"payment_pending": cint(doc.get("payment_pending")),
+		"payment_completed_at": _as_string(doc.get("payment_completed_at")),
+		"received_at": _as_string(doc.get("creation")),
+		"waiting_minutes": _payment_waiting_minutes(doc),
 		"confirmation_status": doc.confirmation_status,
 		"reminder_status": doc.reminder_status,
 		"trial_invoice": trial_invoice_status.get("trial_invoice") or doc.trial_invoice,

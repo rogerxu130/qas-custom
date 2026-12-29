@@ -63,7 +63,11 @@ def mark_inquiry_inactive_core(inquiry: str | None, inactive_reason: str | None,
 	inquiry_doc = frappe.get_doc("Inquiry", inquiry)
 	if inquiry_doc.status == "Converted":
 		frappe.throw(_("A converted inquiry cannot be marked inactive."))
-	if inquiry_doc.status not in {"Completed", "Follow-up", "No-show"}:
+	if inquiry_doc.status == "Awaiting Payment":
+		from qas_custom.services.trial_checkout import close_unpaid_booking
+
+		close_unpaid_booking(inquiry_doc, actor=actor)
+	elif inquiry_doc.status not in {"Completed", "Follow-up", "No-show"}:
 		frappe.throw(_("Only post-visit inquiries can be marked inactive."))
 
 	inquiry_doc.status = "Inactive"

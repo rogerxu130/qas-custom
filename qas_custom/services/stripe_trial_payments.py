@@ -285,7 +285,15 @@ def stripe_request(config, method, path, data=None, idempotency_key=None):
 
 
 def start_checkout(token):
-	doc, config, tuition_parent = authorize(token)
+	return open_checkout(*authorize(token))
+
+
+def open_checkout(doc, config, tuition_parent=None, return_urls=None):
+	"""Open or reuse one Checkout for an already authorised invoice.
+
+	return_urls(attempt) gives the website's (success, cancel) pages for a new
+	attempt. They are stored because Stripe requires an identical retry payload.
+	"""
 	validate_accounts(config)
 	# Redis serialises our external calls, DB locks coordinate accounting writes.
 	with frappe.cache.lock('qas-stripe:' + doc.name, timeout=90, blocking_timeout=5):
@@ -309,7 +317,9 @@ def start_checkout(token):
 			if session.get('payment_status') == 'paid' or session.get('status') == 'complete':
 				frappe.throw('Payment is being confirmed. Please refresh shortly.')
 			session_parent = (session.get('metadata') or {}).get('qas_tuition_parent')
-			if session.get('status') == 'open' and attempt.amount_cents == amount and session_parent == tuition_parent:
+			returns_match = not return_urls or attempt.get('success_url') == return_urls(attempt)[0]
+			if (session.get('status') == 'open' and attempt.amount_cents == amount
+				and session_parent == tuition_parent and returns_match):
 				return {'url': checked_checkout_url(session.get('url')), 'attempt': attempt.name}
 			if session.get('status') == 'open':
 				stripe_request(config, 'POST', 'checkout/sessions/' + attempt.checkout_session + '/expire')
@@ -328,6 +338,9 @@ def start_checkout(token):
 			attempt = frappe.get_doc({'doctype': PAYMENT, 'invoice': doc.name, 'mode': config.mode,
 				'amount_cents': amount, 'currency': 'aud', 'status': 'Pending',
 				'full_test_flow': cint(config.mode == 'Test')}).insert(ignore_permissions=True)
+			if return_urls:
+				attempt.success_url, attempt.cancel_url = return_urls(attempt)
+				attempt.save(ignore_permissions=True)
 		# Persist idempotency identity BEFORE network access. Retry uses exactly the same payload.
 		frappe.db.commit()
 		# Stable return URL allows retry after a timeout with the same idempotency key.
@@ -340,7 +353,8 @@ def start_checkout(token):
 			'line_items[0][quantity]': 1, 'client_reference_id': attempt.name,
 			'metadata[qas_attempt]': attempt.name, 'metadata[qas_invoice]': doc.name,
 			'payment_intent_data[metadata][qas_attempt]': attempt.name,
-			'success_url': return_url + '&result=success', 'cancel_url': return_url + '&result=cancel'}
+			'success_url': attempt.get('success_url') or return_url + '&result=success',
+			'cancel_url': attempt.get('cancel_url') or return_url + '&result=cancel'}
 		if tuition_parent:
 			data['metadata[qas_tuition_parent]'] = tuition_parent
 		session = stripe_request(config, 'POST', 'checkout/sessions', data, 'qas-trial-' + attempt.name)
@@ -478,6 +492,9 @@ def settle(session, config, event_id):
 		from qas_custom.modules.notifications.commands import notify_stripe_invoice_paid
 		notify_stripe_invoice_paid(doc, entry, test=config.mode == 'Test')
 	attempt.save(ignore_permissions=True)
+	if attempt.payment_entry:
+		from qas_custom.services.meta_conversions import capture_stripe_payment
+		capture_stripe_payment(attempt)
 	frappe.db.commit()
 	return {'ok': True}
 

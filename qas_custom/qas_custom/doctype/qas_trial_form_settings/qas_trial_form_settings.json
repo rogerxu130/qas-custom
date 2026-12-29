@@ -1,0 +1,98 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "creation": "2026-12-29 12:00:00.000000",
+ "doctype": "DocType",
+ "document_type": "Document",
+ "engine": "InnoDB",
+ "field_order": [
+  "routes_section",
+  "routes",
+  "reminder_section",
+  "reminder_enabled",
+  "reminder_enabled_at",
+  "meta_section",
+  "meta_enabled",
+  "meta_pixel_id",
+  "meta_access_token",
+  "meta_test_event_code"
+ ],
+ "fields": [
+  {
+   "fieldname": "routes_section",
+   "fieldtype": "Section Break",
+   "label": "Website forms that take payment first"
+  },
+  {
+   "fieldname": "routes",
+   "fieldtype": "Table",
+   "label": "Forms",
+   "options": "QAS Trial Form Route"
+  },
+  {
+   "fieldname": "reminder_section",
+   "fieldtype": "Section Break",
+   "label": "Unfinished payment reminder"
+  },
+  {
+   "fieldname": "reminder_enabled",
+   "fieldtype": "Check",
+   "label": "Email one reminder about 30 minutes after an unpaid submission",
+   "default": "0"
+  },
+  {
+   "fieldname": "reminder_enabled_at",
+   "fieldtype": "Datetime",
+   "label": "Reminder turned on at",
+   "read_only": 1,
+   "description": "Only bookings submitted after this time receive the reminder."
+  },
+  {
+   "fieldname": "meta_section",
+   "fieldtype": "Section Break",
+   "label": "Meta Conversions API"
+  },
+  {
+   "fieldname": "meta_enabled",
+   "fieldtype": "Check",
+   "label": "Send Purchase events to Meta",
+   "default": "0"
+  },
+  {
+   "fieldname": "meta_pixel_id",
+   "fieldtype": "Data",
+   "label": "Pixel ID",
+   "default": "1531545675346906"
+  },
+  {
+   "fieldname": "meta_access_token",
+   "fieldtype": "Password",
+   "label": "Access Token"
+  },
+  {
+   "fieldname": "meta_test_event_code",
+   "fieldtype": "Data",
+   "label": "Test Event Code",
+   "description": "While filled, events are marked as test events. Clear it before advertising starts."
+  }
+ ],
+ "links": [],
+ "modified": "2026-12-29 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "QAS Custom",
+ "name": "QAS Trial Form Settings",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "issingle": 1,
+ "track_changes": 1
+}

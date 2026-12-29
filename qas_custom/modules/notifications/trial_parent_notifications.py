@@ -230,7 +230,10 @@ def _send_automatic_trial_parent_email(inquiry_doc, event_kind, event_key):
 		return {"sent": False, "reason": str(exc)}
 
 	subject, heading, intro = _email_copy(event_kind, context)
-	message = _trial_class_reminder_email_message(context, heading=heading, intro=intro)
+	details = _pay_first_details(inquiry_doc, context) if event_kind in {"booked", "rescheduled"} else None
+	message = _trial_class_reminder_email_message(
+		context, heading=heading, intro=intro, **({"details": details} if details else {})
+	)
 	try:
 		log_name = _reserve_notification_event(
 			event_key,
@@ -266,6 +269,25 @@ def _send_automatic_trial_parent_email(inquiry_doc, event_kind, event_key):
 		frappe.log_error(frappe.get_traceback(), "QAS automatic Trial parent email failed: {0}".format(inquiry_doc.name))
 		_mark_notification_failed(log_name, "Email send failed.")
 		return {"sent": False, "reason": "Email send failed."}
+
+
+def _pay_first_details(inquiry_doc, context):
+	"""Payment, parking and change rules for website forms that take payment first."""
+	from qas_custom.services.trial_checkout import POLICY_TEXT
+	from qas_custom.services.trial_forms import is_pay_first
+
+	if not is_pay_first(inquiry_doc):
+		return None
+	details = []
+	if inquiry_doc.get("payment_completed_at") and inquiry_doc.get("trial_invoice"):
+		total = frappe.db.get_value("Sales Invoice", inquiry_doc.trial_invoice, "grand_total")
+		if total:
+			details.append(("Paid", "${0:.2f}".format(float(total))))
+	parking = frappe.db.get_value("Campus", context["campus"], "parking_info")
+	if parking:
+		details.append(("Parking", parking))
+	details.append(("Changes and cancellations", POLICY_TEXT))
+	return details
 
 
 def _email_copy(event_kind, context):

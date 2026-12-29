@@ -11,6 +11,8 @@
   "currency",
   "checkout_session",
   "checkout_url",
+  "success_url",
+  "cancel_url",
   "payment_intent",
   "payment_entry",
   "last_event",
@@ -67,6 +69,19 @@
    "label": "Checkout URL",
    "fieldtype": "Small Text",
    "read_only": 1
+  },
+  {
+   "fieldname": "success_url",
+   "fieldtype": "Small Text",
+   "label": "Return After Payment",
+   "read_only": 1
+  },
+  {
+   "fieldname": "cancel_url",
+   "fieldtype": "Small Text",
+   "label": "Return After Cancel",
+   "read_only": 1,
+   "hidden": 1
   },
   {
    "fieldname": "payment_intent",
