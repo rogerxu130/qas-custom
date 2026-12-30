@@ -282,7 +282,7 @@ def _pay_first_details(inquiry_doc, context):
 	if inquiry_doc.get("payment_completed_at") and inquiry_doc.get("trial_invoice"):
 		total = frappe.db.get_value("Sales Invoice", inquiry_doc.trial_invoice, "grand_total")
 		if total:
-			details.append(("Paid", "${0:.2f}".format(float(total))))
+			details.append(("Amount paid", "${0:.2f}".format(float(total))))
 	parking = frappe.db.get_value("Campus", context["campus"], "parking_info")
 	if parking:
 		details.append(("Parking", parking))

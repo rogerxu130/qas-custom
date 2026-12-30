@@ -262,8 +262,8 @@ class TestTrialCheckoutSite(TestCase):
 			self.assertEqual((doc.status, self.attendance(name)), ("Awaiting Payment", 0))
 			self.assertEqual(sent["line_items[0][price_data][unit_amount]"], 8000)
 			self.assertEqual(sent["success_url"], f"{SUCCESS}?eid={attempt.name}&value=80.00")
-			self.assertTrue(sent["cancel_url"].startswith(CANCEL + "?t="))
-			token = parse_qs(urlsplit(sent["cancel_url"]).query)["t"][0]
+			self.assertEqual(sent["cancel_url"], CANCEL)
+			token = parse_qs(urlsplit(trial_checkout.link_url(name)).query)["t"][0]
 			self.assertFalse(any(private in frappe.as_json(sent) for private in ("Test Parent", "@example.com")))
 		self.work()
 		with self.site():
@@ -284,7 +284,7 @@ class TestTrialCheckoutSite(TestCase):
 			mails = self.emails(entry)
 			booked = [body for subject, body in mails if subject.startswith("Trial Class Booked")]
 			self.assertEqual(len(booked), 1, [subject for subject, _ in mails])
-			for text in ("$80.00", "Fixture parking downstairs.", "48 hours before", "1 Fixture Street"):
+			for text in ("Amount paid", "$80.00", "Fixture parking downstairs.", "48 hours before", "1 Fixture Street"):
 				self.assertIn(text, booked[0])
 			self.assertEqual(len(mails), 2, [subject for subject, _ in mails])
 		self.assertEqual(self.open(entry).location, f"{SUCCESS}?eid={attempt.name}&value=80.00")
@@ -422,6 +422,78 @@ class TestTrialCheckoutSite(TestCase):
 					doc = self.inquiry(name)
 					self.assertEqual((doc.status, doc.payment_pending, bool(doc.trial_invoice)), ("Needs Review", 0, False))
 					self.assertIn("Online payment was not offered", doc.review_reason)
+
+	def test_returning_from_stripe_resumes_with_a_cookie_of_this_site(self):
+		entry, name = self.submit()
+		opened = self.open(entry)
+		self.assertEqual((opened.headers["Referrer-Policy"], opened.headers["Cache-Control"]), ("no-referrer", "no-store"))
+		cookie = next(value for value in opened.headers.getlist("Set-Cookie") if value.startswith("qas_trial_resume="))
+		for flag in ("Secure", "HttpOnly", "SameSite=Lax", "Path=" + ENTRY, "Max-Age=86400"):
+			self.assertIn(flag, cookie)
+		value = cookie.split(";")[0]
+		self.assertNotIn(KEY, value)
+		self.assertEqual(self.resume(value).location, opened.location)
+		for other in ("", value[:-1] + ("0" if value[-1] != "0" else "1")):
+			page = self.resume(other)
+			self.assertEqual(page.status_code, 200)
+			self.assertIn("We’ve received your booking request.", page.text)
+			self.assertFalse(any(row.startswith("qas_trial_resume=") for row in page.headers.getlist("Set-Cookie")))
+
+	def resume(self, cookie):
+		headers = {"X-Frappe-Site-Name": SITE, "Cookie": cookie}
+		return Client(frappe_app(), Response, use_cookies=False).get(ENTRY, query_string={"resume": 1}, headers=headers)
+
+	def test_website_key_stops_working_after_two_hours_but_links_do_not(self):
+		entry, name = self.submit()
+		with self.site():
+			self.age(name, 119)
+		self.checkout(entry)
+		with self.site():
+			self.age(name, 121)
+			token = parse_qs(urlsplit(trial_checkout.link_url(name)).query)["t"][0]
+		page = self.open(entry)
+		self.assertEqual(page.status_code, 200)
+		self.assertIn("We’ve received your booking request.", page.text)
+		self.assertEqual(self.open(t=token).status_code, 303)
+
+	def submit_again(self, entry, **changes):
+		return self.submit(
+			email=base._email(entry), student_name={"first_name": "Test", "last_name": f"Student {entry}"}, **changes
+		)
+
+	def test_paying_one_of_two_open_pages_closes_the_other(self):
+		entry, first = self.submit()
+		again, second = self.submit_again(entry)
+		_, other_family = self.submit()
+		first_page, second_page, other_page = self.checkout(entry), self.checkout(again), self.checkout(_)
+		self.pay(second_page)
+		self.assertEqual(self.stripe.sessions[first_page]["status"], "expired")
+		self.assertEqual(self.stripe.sessions[other_page]["status"], "open")
+		self.assertIn("booking request", self.open(entry).text)
+		with self.site():
+			self.assertEqual([self.inquiry(name).status for name in (first, second, other_family)],
+				["Awaiting Payment", "Booked", "Awaiting Payment"])
+
+	def test_repeated_submission_gets_one_reminder(self):
+		entry, first = self.submit()
+		again, second = self.submit_again(entry)
+		with self.site():
+			self.age(first, 40)
+			self.age(second, 35)
+			trial_checkout.run_payment_reminders()
+			trial_checkout.run_payment_reminders()
+			self.assertEqual(len(self.emails(entry)), 1)
+			self.assertTrue(frappe.db.exists("Email Queue", {"reference_name": second}))
+			self.assertFalse(frappe.db.exists("Email Queue", {"reference_name": first}))
+
+	def test_no_reminder_after_paying_for_a_different_request(self):
+		entry, first = self.submit()
+		again, second = self.submit_again(entry, trialclassdate=(TRIAL_DATE + timedelta(days=1)).isoformat())
+		self.pay(self.checkout(again))
+		with self.site():
+			self.assertTrue(self.inquiry(second).payment_completed_at)
+			self.age(first)
+			self.assertFalse(trial_checkout.send_payment_reminder(first)["sent"])
 
 	def test_second_submission_of_a_paid_class_is_not_charged(self):
 		entry, first = self.submit()

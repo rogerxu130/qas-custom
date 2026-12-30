@@ -30,6 +30,8 @@ PAYABLE_STATUSES = {AWAITING, "Booked", "Rescheduled", NEEDS_REVIEW}
 STRIPE_PAID = ("Paid", "Test Paid")
 STRIPE_UNRESOLVED = ("Needs Review", "Retry")
 LINK_DAYS = 30
+PAY_KEY_HOURS = 2
+RESUME_HOURS = 24  # A Stripe Checkout page also closes after 24 hours.
 SCHOOL_PHONE = "0422 688 077"
 REMINDER_AFTER_MINUTES = 30
 REMINDER_MAX_AGE_HOURS = 24
@@ -117,6 +119,11 @@ def read_link_token(token):
 		return None
 
 
+def resume_token(inquiry):
+	"""Kept in a cookie of this site, so the website never handles a payment key."""
+	return sign_link_token(inquiry, int(time.time()) + RESUME_HOURS * 3600)
+
+
 def link_url(inquiry):
 	return get_url("/api/method/qas_custom.api.trial_checkout.start") + "?" + urlencode({"t": sign_link_token(inquiry)})
 
@@ -138,10 +145,12 @@ def find_entry(form=None, sid=None, pay_key=None, token=None):
 		or not trial_forms.pay_key_hash(pay_key)):
 		return None, False
 	row = frappe.db.get_value(
-		"Inquiry", {"external_submission_id": f"fluent_form:{form}:{sid}"}, ["name", "pay_key_hash"], as_dict=True
+		"Inquiry", {"external_submission_id": f"fluent_form:{form}:{sid}"}, ["name", "pay_key_hash", "creation"], as_dict=True
 	)
 	if row and trial_forms.pay_key_matches(pay_key, row.pay_key_hash):
-		return row.name, False
+		# WordPress keeps the key with the submission, so it only works for the first visit.
+		expired = get_datetime(row.creation) < add_to_date(now_datetime(), hours=-PAY_KEY_HOURS)
+		return (None if expired else row.name), False
 	return None, True
 
 
@@ -194,10 +203,7 @@ def _begin_payment(inquiry, client_ip, user_agent):
 		frappe.throw(_("Trial Invoice {0} is not available for Stripe payment.").format(invoice_name))
 
 	def return_urls(new_attempt):
-		return (
-			_success_url(route.success_url, new_attempt),
-			_with_query(route.cancel_url, t=sign_link_token(inquiry)),
-		)
+		return _success_url(route.success_url, new_attempt), route.cancel_url
 
 	return payments.open_checkout(invoice, config, return_urls=return_urls)["url"]
 
@@ -312,7 +318,32 @@ def complete_paid_inquiry(inquiry):
 			frappe.db.rollback()
 			frappe.log_error(title="QAS Stripe Checkout could not be closed", message=f"Inquiry: {inquiry}")
 			frappe.db.commit()
+	if result in ("booked", "review"):
+		_close_repeat_checkouts(inquiry)
 	return result
+
+
+def _close_repeat_checkouts(inquiry):
+	"""A parent who submitted the same class twice must not be able to pay twice."""
+	paid = frappe.db.get_value("Inquiry", inquiry, [
+		"student", "campus", "preferred_course", "current_appointment_date", "current_appointment_time",
+	], as_dict=True)
+	if not paid.current_appointment_date or not paid.current_appointment_time:
+		return
+	for name in frappe.get_all("Inquiry", filters={
+		**paid, "campus": paid.campus or "", "name": ["!=", inquiry], "inquiry_type": "Trial Lesson", "payment_pending": 1,
+	}, pluck="name"):
+		try:
+			# Wait for a Checkout that is being opened, so that it is closed as well.
+			with frappe.cache.lock(f"qas-trial-checkout:{name}", timeout=180, blocking_timeout=20):
+				frappe.db.rollback()
+				expire_open_checkouts(frappe.db.get_value("Inquiry", name, "trial_invoice"))
+				frappe.db.commit()
+		except Exception:
+			frappe.db.rollback()
+			frappe.clear_messages()
+			frappe.log_error(title="QAS repeated trial Checkout could not be closed", message=f"Inquiry: {name}\n{frappe.get_traceback()}")
+			frappe.db.commit()
 
 
 def _complete_paid_inquiry(inquiry, book):
@@ -616,6 +647,16 @@ def run_payment_reminders():
 	return result
 
 
+def _replaced_by_another_submission(doc):
+	"""The parent submitted again later, or has paid for another request since."""
+	return bool(frappe.db.sql(
+		"""select name from `tabInquiry` where name != %(name)s and student = %(student)s
+		and inquiry_type = 'Trial Lesson' and status not in ('Cancelled', 'Inactive')
+		and ((payment_pending = 1 and creation > %(creation)s) or payment_completed_at >= %(creation)s) limit 1""",
+		{"name": doc.name, "student": doc.get("student"), "creation": doc.creation},
+	))
+
+
 def send_payment_reminder(inquiry):
 	from qas_custom.modules.notifications.trial_parent_notifications import _notification_event_exists
 
@@ -625,6 +666,7 @@ def send_payment_reminder(inquiry):
 	doc = frappe.get_doc("Inquiry", inquiry)
 	if (doc.status != AWAITING or not trial_forms.pay_first_route(doc.get("external_form_id"))
 		or payment_block_reason(doc) or _paid_in_full(doc.get("trial_invoice"))
+		or _replaced_by_another_submission(doc)
 		or _stripe_state(doc.get("trial_invoice"))[0] != "none"):
 		return skipped
 	return _send_once(doc, "trial_payment_reminder", *_payment_email(doc))

@@ -11,20 +11,31 @@ from qas_custom.services import trial_checkout
 ENTRY = "/api/method/qas_custom.api.trial_checkout.start"
 RETRY_SECONDS = 2
 MAX_RETRIES = 10
+RESUME_COOKIE = "qas_trial_resume"
 
 
 @frappe.whitelist(allow_guest=True, methods=["GET"])
 @rate_limit(limit=60, seconds=60)
-def start(form=None, sid=None, pay_key=None, t=None, n=None, **ignored):
+def start(form=None, sid=None, pay_key=None, t=None, n=None, resume=None, **ignored):
 	"""Take a parent from the website form, or a payment link, to Stripe."""
 	request = frappe.request
 	client_ip, user_agent = frappe.local.request_ip, request.headers.get("User-Agent")
-	inquiry, may_arrive_soon = trial_checkout.find_entry(form, sid, pay_key, t)
-	query = {"t": t} if t else {"form": form or "", "sid": sid or "", "pay_key": pay_key or ""}
+	if cint(resume):
+		# The "payment incomplete" page of the website links here without any key.
+		query = {"resume": 1}
+		inquiry, may_arrive_soon = trial_checkout.read_link_token(request.cookies.get(RESUME_COOKIE)), False
+	else:
+		query = {"t": t} if t else {"form": form or "", "sid": sid or "", "pay_key": pay_key or ""}
+		inquiry, may_arrive_soon = trial_checkout.find_entry(form, sid, pay_key, t)
 	if inquiry:
 		url = trial_checkout.begin_payment(inquiry, client_ip, user_agent)
 		if url:
-			return _respond("", 303, Location=url)
+			response = _respond("", 303, Location=url)
+			response.set_cookie(
+				RESUME_COOKIE, trial_checkout.resume_token(inquiry), max_age=trial_checkout.RESUME_HOURS * 3600,
+				path=ENTRY, secure=True, httponly=True, samesite="Lax",
+			)
+			return response
 	elif may_arrive_soon and cint(n) < MAX_RETRIES:
 		# The form delivery normally arrives within seconds; never hold a worker waiting for it.
 		target = ENTRY + "?" + urlencode({**query, "n": cint(n) + 1})
