@@ -437,6 +437,7 @@ class TestTrialCheckoutSite(TestCase):
 			page = self.resume(other)
 			self.assertEqual(page.status_code, 200)
 			self.assertIn("We’ve received your booking request.", page.text)
+			self.assertIn('<meta name="referrer" content="no-referrer">', page.text)
 			self.assertFalse(any(row.startswith("qas_trial_resume=") for row in page.headers.getlist("Set-Cookie")))
 
 	def resume(self, cookie):
