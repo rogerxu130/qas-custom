@@ -13,6 +13,7 @@ from qas_custom.modules.notifications.invoice_overdue_reminders import (
 	overdue_reminder_eligibility,
 	queue_overdue_invoice_reminder,
 )
+from qas_custom.services.trial_forms import unbooked_pay_first_invoices
 
 
 ADMIN_ROLES = {"School Admin", "System Manager"}
@@ -24,7 +25,8 @@ def get_term_overdue_invoice_reminder_preview_data(term=None):
 	term = _validate_term(term)
 	today = _brisbane_date()
 	invoice_names = _term_invoice_names(term)
-	invoice_rows = _term_invoice_rows(invoice_names)
+	unbooked = set(unbooked_pay_first_invoices())
+	invoice_rows = [row for row in _term_invoice_rows(invoice_names) if row.get("name") not in unbooked]
 	item_rows = _term_invoice_item_rows(term, invoice_names)
 	history = _get_reminder_history(invoice_names)
 	students_by_invoice = _students_by_invoice(item_rows)

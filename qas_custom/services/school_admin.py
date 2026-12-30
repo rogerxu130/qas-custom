@@ -18,6 +18,7 @@ from qas_custom.services.term_media import annotate_media, assert_media_availabl
 from qas_custom.services.enrollment_billing_status import attach_billing_status
 
 import frappe
+from qas_custom.services.trial_checkout import email_payment_link, payment_link, prepare_manual_payment
 from qas_custom.services.inquiry_filters import inquiry_queue_filters, inquiry_date_filter, inquiry_status_filter
 from qas_custom.services.session_schedule import session_timeslot
 from frappe import _
@@ -149,6 +150,7 @@ INQUIRY_STATUSES = {
 	"New",
 	"Planned",
 	"Needs Review",
+	"Awaiting Payment",
 	"Booked",
 	"Rescheduled",
 	"Cancelled",
@@ -265,6 +267,7 @@ def get_school_admin_dashboard_data():
 		"date": str(start_date),
 		"action_counts": {
 			"inquiry_needs_review": _count("Inquiry", {"status": inquiry_status_filter("Needs Review")}),
+			"awaiting_payment": _count("Inquiry", {"status": "Awaiting Payment"}),
 			"past_inquiries": _count("Inquiry", inquiry_queue_filters("post_visit")),
 			"draft_invoices": _count_sales_invoices(draft_invoice_filters),
 			"pending_payment_requests": get_pending_payment_request_count(),
@@ -1270,6 +1273,10 @@ def get_school_admin_inquiries_data(
 			"current_appointment_date",
 			"current_appointment_time",
 			"review_reason",
+			"submitted_class_session",
+			"payment_pending",
+			"payment_completed_at",
+			"creation",
 			"converted_enrollment",
 			"converted_invoice",
 			"modified",
@@ -1726,6 +1733,21 @@ def mark_school_admin_inquiry_no_show_data(inquiry=None):
 
 def mark_school_admin_inquiry_follow_up_data(inquiry=None):
 	return update_school_admin_inquiry_status_data(inquiry=inquiry, status="Follow-up")
+
+
+def send_school_admin_trial_payment_link_data(inquiry=None):
+	_require_school_admin()
+	return email_payment_link(inquiry, actor=frappe.session.user)
+
+
+def get_school_admin_trial_payment_link_data(inquiry=None):
+	_require_school_admin()
+	return payment_link(inquiry)
+
+
+def prepare_school_admin_trial_payment_data(inquiry=None):
+	_require_school_admin()
+	return prepare_manual_payment(inquiry)
 
 
 def mark_school_admin_inquiry_inactive_data(inquiry=None, inactive_reason=None):

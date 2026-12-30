@@ -137,6 +137,9 @@ from qas_custom.services.term_overdue_invoice_reminders import (
 	start_term_overdue_invoice_reminder_job_data,
 )
 from qas_custom.services.school_admin import (
+	get_school_admin_trial_payment_link_data,
+	prepare_school_admin_trial_payment_data,
+	send_school_admin_trial_payment_link_data,
 	update_school_admin_student_data,
 	update_school_admin_parent_data,
 	correct_school_admin_parent_email_data,
@@ -994,6 +997,21 @@ def school_admin_update_inquiry_confirmation(
 		expected_appointment_date=expected_appointment_date,
 		expected_appointment_time=expected_appointment_time,
 	)
+
+
+@frappe.whitelist(methods=["POST"])
+def school_admin_send_trial_payment_link(inquiry=None):
+	return send_school_admin_trial_payment_link_data(inquiry=inquiry)
+
+
+@frappe.whitelist(methods=["GET"])
+def school_admin_get_trial_payment_link(inquiry=None):
+	return get_school_admin_trial_payment_link_data(inquiry=inquiry)
+
+
+@frappe.whitelist(methods=["POST"])
+def school_admin_prepare_trial_payment(inquiry=None):
+	return prepare_school_admin_trial_payment_data(inquiry=inquiry)
 
 
 @frappe.whitelist()

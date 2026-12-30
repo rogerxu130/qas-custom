@@ -3,6 +3,7 @@ from __future__ import annotations
 from qas_custom.services.term_media import annotate_media, assert_media_available
 
 import frappe
+from qas_custom.services.trial_checkout import email_payment_link, payment_link, prepare_manual_payment
 from qas_custom.services.inquiry_filters import inquiry_queue_filters, inquiry_date_filter, inquiry_status_filter
 from qas_custom.services.session_schedule import session_timeslot
 from frappe import _
@@ -422,6 +423,7 @@ def get_campus_admin_dashboard_data(from_date=None, to_date=None):
 		"to_date": str(end_date),
 		"campuses": campuses,
 		"needs_review_count": frappe.db.count("Inquiry", {"campus": ["in", campuses], "status": inquiry_status_filter("Needs Review")}),
+		"awaiting_payment_count": frappe.db.count("Inquiry", {"campus": ["in", campuses], "status": "Awaiting Payment"}),
 		"trial_lessons": _get_inquiry_dashboard_items(campuses, start_date, end_date, "Trial Lesson"),
 		"school_visits": _get_inquiry_dashboard_items(campuses, start_date, end_date, "School Visit"),
 		"makeup_bookings": _get_attendance_dashboard_items(campuses, start_date, end_date, "Makeup"),
@@ -494,6 +496,10 @@ def get_campus_admin_inquiries_data(
 			"contact_phone",
 			"contact_email",
 			"submitted_student_name",
+			"submitted_class_session",
+			"payment_pending",
+			"payment_completed_at",
+			"creation",
 			"preferred_course",
 			"course_session",
 			"current_appointment_date",
@@ -996,6 +1002,24 @@ def add_campus_admin_inquiry_note_data(inquiry=None, note=None):
 	return add_inquiry_note_core(inquiry, note, actor=frappe.session.user)
 
 
+def send_campus_admin_trial_payment_link_data(inquiry=None):
+	reject_support_view_write()
+	_require_inquiry_access(inquiry)
+	return email_payment_link(inquiry, actor=frappe.session.user)
+
+
+def get_campus_admin_trial_payment_link_data(inquiry=None):
+	reject_support_view_write()
+	_require_inquiry_access(inquiry)
+	return payment_link(inquiry)
+
+
+def prepare_campus_admin_trial_payment_data(inquiry=None):
+	reject_support_view_write()
+	_require_inquiry_access(inquiry)
+	return prepare_manual_payment(inquiry)
+
+
 def mark_campus_admin_inquiry_completed_data(inquiry=None):
 	reject_support_view_write()
 	_require_inquiry_access(inquiry)
@@ -1421,6 +1445,8 @@ def _format_linkable_enrollment_time(value):
 
 
 def _get_reopen_status(inquiry_doc):
+	if cint(getattr(inquiry_doc, "payment_pending", 0)) and not inquiry_doc.course_session:
+		return "Needs Review"  # Its place was never held.
 	if inquiry_doc.course_session or inquiry_doc.current_appointment_date or inquiry_doc.current_appointment_time:
 		return "Booked"
 	return "Needs Review"

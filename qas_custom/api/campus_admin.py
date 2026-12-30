@@ -12,6 +12,9 @@ from qas_custom.services.password_reset import (
 	validate_campus_admin_password_reset_token,
 )
 from qas_custom.services.campus_admin import (
+	get_campus_admin_trial_payment_link_data,
+	prepare_campus_admin_trial_payment_data,
+	send_campus_admin_trial_payment_link_data,
 	add_campus_admin_inquiry_note_data,
 	convert_campus_admin_inquiry_data,
 	get_campus_admin_csrf_token_data,
@@ -211,6 +214,21 @@ def campus_admin_add_inquiry_note(inquiry=None, note=None):
 @frappe.whitelist()
 def campus_admin_send_trial_class_reminder(inquiry=None):
 	return send_campus_admin_trial_class_reminder_data(inquiry=inquiry)
+
+
+@frappe.whitelist(methods=["POST"])
+def campus_admin_send_trial_payment_link(inquiry=None):
+	return send_campus_admin_trial_payment_link_data(inquiry=inquiry)
+
+
+@frappe.whitelist(methods=["GET"])
+def campus_admin_get_trial_payment_link(inquiry=None):
+	return get_campus_admin_trial_payment_link_data(inquiry=inquiry)
+
+
+@frappe.whitelist(methods=["POST"])
+def campus_admin_prepare_trial_payment(inquiry=None):
+	return prepare_campus_admin_trial_payment_data(inquiry=inquiry)
 
 
 @frappe.whitelist()

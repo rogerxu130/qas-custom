@@ -22,6 +22,7 @@ from qas_custom.modules.notifications.commands import (
 	_mark_notification_sent,
 	_notification_log_available,
 )
+from qas_custom.services.trial_forms import unbooked_pay_first_invoices
 from qas_custom.utils.environment import email_block_reason, outbound_email_enabled, sendmail_or_skip
 
 
@@ -387,6 +388,9 @@ def _get_overdue_invoice_candidates(today):
 		"due_date": ["<", today],
 		"outstanding_amount": [">", 0.005],
 	}
+	unbooked = unbooked_pay_first_invoices()
+	if unbooked:
+		filters["name"] = ["not in", unbooked]
 	fields = ["name", "due_date", "outstanding_amount", "docstatus"]
 	if frappe.db.has_column("Sales Invoice", "qas_has_payment_plan"):
 		fields.append("qas_has_payment_plan")
@@ -512,6 +516,8 @@ def _invoice_ineligible_reason(invoice_doc, today):
 		return "Invoice is not overdue."
 	if _invoice_outstanding_amount(invoice_doc) <= 0.005:
 		return "Invoice no longer has an outstanding balance."
+	if invoice_doc.get("source_doctype") == "Inquiry" and invoice_doc.get("name") in unbooked_pay_first_invoices():
+		return "This trial booking is still awaiting its first payment."
 	from qas_custom.modules.billing.payment_plans import has_active_payment_plan
 	if has_active_payment_plan(invoice_doc):
 		return "Invoice is managed by a payment plan."
