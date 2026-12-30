@@ -53,6 +53,7 @@ def start(form=None, sid=None, pay_key=None, t=None, n=None, resume=None, **igno
 def _respond(body, status=200, **headers):
 	response = Response(body, status=status, content_type="text/html; charset=utf-8")
 	# The address holds a payment key: keep it out of caches, referrers and search.
+	# The live web server replaces Referrer-Policy with a looser one, so _page() repeats it in the HTML.
 	response.headers.update({
 		"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Robots-Tag": "noindex", **headers,
 	})
@@ -61,7 +62,8 @@ def _respond(body, status=200, **headers):
 
 def _page(title, content, head=""):
 	return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">{head}
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">{head}
 <title>Queensland Art School</title><style>
 body{{margin:0;min-height:100vh;display:grid;place-items:center;background:#f8fafc;color:#172033;font:17px/1.5 Arial,sans-serif}}
 main{{max-width:460px;margin:24px;padding:32px;background:#fff;border:1px solid #e5e7eb;border-radius:14px;text-align:center}}
